@@ -1152,21 +1152,103 @@
 
         function maskCtx() { return maskCanvas.getContext('2d'); }
 
+        const MASK_COLOR = 'rgb(255,40,70)';
+
+        // ---- Canvas memory ----------------------------------------------
+        // iOS frees a canvas's pixels only when the garbage collector gets to
+        // it, and refuses new canvases past a fixed total: shrink canvases as
+        // soon as they're done with, and reuse work canvases where possible.
+        function releaseCanvas(c) { if (c) { c.width = 0; c.height = 0; } }
+        function releaseScratch(sc) { Object.keys(sc).forEach((k) => { releaseCanvas(sc[k]); delete sc[k]; }); }
+        // A cleared w×h canvas from a scratch set (created on first use).
+        function sizedCanvas(sc, key, w, h) {
+            let c = sc[key];
+            if (!c) c = sc[key] = document.createElement('canvas');
+            if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+            const ctx = c.getContext('2d');
+            ctx.setTransform(1, 0, 0, 1, 0, 0);
+            ctx.globalCompositeOperation = 'source-over';
+            if (typeof ctx.filter === 'string') ctx.filter = 'none';
+            ctx.clearRect(0, 0, w, h);
+            return c;
+        }
+        // data: URL → blob: URL, so an <img> doesn't keep the base64 string.
+        function dataUrlToObjectUrl(url) {
+            return fetch(url).then(r => r.blob()).then(b => URL.createObjectURL(b));
+        }
+
+        // ---- Mask undo ----------------------------------------------------
+        // A step keeps only the alpha channel, run-length encoded: a painted
+        // mask is mostly empty or solid, so a step is a few KB instead of a
+        // full RGBA copy (16 MB at 2048²). Each run is packed as
+        // alpha << 24 | length; noisy masks fall back to the raw alpha bytes.
+        const MASK_UNDO_STEPS = 20;
+        const MASK_UNDO_BUDGET = 48 * 1024 * 1024;
+        function encodeMask(canvas) {
+            const w = canvas.width, h = canvas.height, n = w * h;
+            const d = canvas.getContext('2d').getImageData(0, 0, w, h).data;
+            const cap = Math.max(16, n >> 2);   // past this the raw bytes are smaller
+            let runs = new Uint32Array(Math.min(cap, 4096)), k = 0;
+            const emit = (val) => {
+                if (k === runs.length) {
+                    if (k >= cap) return false;
+                    const grown = new Uint32Array(Math.min(cap, k * 2));
+                    grown.set(runs); runs = grown;
+                }
+                runs[k++] = val;
+                return true;
+            };
+            let cur = d[3], len = 0, ok = true;
+            for (let i = 3; i < d.length && ok; i += 4) {
+                const a = d[i];
+                if (a === cur && len < 0xffffff) { len++; continue; }
+                ok = emit((cur << 24 | len) >>> 0);
+                cur = a; len = 1;
+            }
+            if (ok && emit((cur << 24 | len) >>> 0)) return { w, h, runs: runs.slice(0, k), bytes: k * 4 };
+            const alpha = new Uint8Array(n);
+            for (let i = 0; i < n; i++) alpha[i] = d[i * 4 + 3];
+            return { w, h, alpha, bytes: n };
+        }
+        function decodeMask(canvas, snap) {
+            const { w, h } = snap;
+            if (canvas.width !== w || canvas.height !== h) return;
+            const ctx = canvas.getContext('2d');
+            const img = ctx.createImageData(w, h), d = img.data;
+            const put = (p, a) => { d[p] = 255; d[p + 1] = 40; d[p + 2] = 70; d[p + 3] = a; };
+            if (snap.alpha) {
+                for (let i = 0; i < snap.alpha.length; i++) if (snap.alpha[i]) put(i * 4, snap.alpha[i]);
+            } else {
+                let i = 0;
+                for (let r = 0; r < snap.runs.length; r++) {
+                    const a = snap.runs[r] >>> 24, len = snap.runs[r] & 0xffffff;
+                    if (a) for (let j = 0; j < len; j++) put((i + j) * 4, a);
+                    i += len;
+                }
+            }
+            ctx.putImageData(img, 0, 0);
+        }
+        function pushMaskSnap(stack, canvas) {
+            try {
+                stack.push(encodeMask(canvas));
+                let total = stack.reduce((t, x) => t + x.bytes, 0);
+                while (stack.length > 1 && (stack.length > MASK_UNDO_STEPS || total > MASK_UNDO_BUDGET)) total -= stack.shift().bytes;
+            } catch (_) {}
+        }
+        function restoreMaskSnap(canvas, snap) {
+            try { decodeMask(canvas, snap); } catch (e) { console.warn('mask undo failed:', e); }
+        }
+
         function setBrushMode(m) {
             brushMode = m;
             document.getElementById('brushBtn').classList.toggle('active-res', m === 'brush');
             document.getElementById('eraseBtn').classList.toggle('active-res', m === 'erase');
         }
 
-        function pushMaskUndo() {
-            try {
-                maskUndoStack.push(maskCtx().getImageData(0, 0, maskCanvas.width, maskCanvas.height));
-                if (maskUndoStack.length > 20) maskUndoStack.shift();
-            } catch (_) {}
-        }
+        function pushMaskUndo() { pushMaskSnap(maskUndoStack, maskCanvas); }
         function undoMask() {
             const prev = maskUndoStack.pop();
-            if (prev) maskCtx().putImageData(prev, 0, 0);
+            if (prev) restoreMaskSnap(maskCanvas, prev);
             scheduleDraftSave();
         }
         function clearMask() {
@@ -1261,7 +1343,7 @@
             ctx.lineCap = ctx.lineJoin = 'round';
             ctx.lineWidth = lw;
             ctx.globalCompositeOperation = brushMode === 'erase' ? 'destination-out' : 'source-over';
-            ctx.strokeStyle = ctx.fillStyle = 'rgb(255,40,70)';
+            ctx.strokeStyle = ctx.fillStyle = MASK_COLOR;
             const { x, y } = maskPos(e);
             ctx.beginPath();
             ctx.arc(x, y, lw / 2, 0, Math.PI * 2);
@@ -1302,16 +1384,17 @@
             const ctx = c.getContext('2d');
             ctx.drawImage(baseCanvas, 0, 0);
             ctx.drawImage(maskCanvas, 0, 0);
-            return c.toDataURL('image/jpeg', 0.92);
+            const url = c.toDataURL('image/jpeg', 0.92);
+            releaseCanvas(c);
+            return url;
         }
 
         // Build a feathered alpha mask. The slider value is scaled by image
         // size (canvas px are ~6x denser than screen px on a 2048px image), and
         // a downscale->upscale smoothing fallback covers browsers where
         // ctx.filter blur is unsupported/ignored (iOS Safari < 18).
-        function featheredMaskCanvas(maskImg, w, h, featherSetting) {
-            const out = document.createElement('canvas');
-            out.width = w; out.height = h;
+        function featheredMaskCanvas(maskImg, w, h, featherSetting, sc) {
+            const out = sizedCanvas(sc, 'feather', w, h);
             const ctx = out.getContext('2d');
             const blurPx = Math.min(200, (featherSetting || 0) * Math.max(w, h) / 512);
             if (blurPx <= 0.5) {
@@ -1328,8 +1411,7 @@
             const k = Math.max(2, blurPx / 2);
             const sw = Math.max(1, Math.round(w / k));
             const sh = Math.max(1, Math.round(h / k));
-            const small = document.createElement('canvas');
-            small.width = sw; small.height = sh;
+            const small = sizedCanvas(sc, 'small', sw, sh);
             const sctx = small.getContext('2d');
             sctx.imageSmoothingEnabled = true;
             sctx.drawImage(maskImg, 0, 0, sw, sh);
@@ -1344,21 +1426,30 @@
             const [rawImg, baseImg, maskImg] = await Promise.all([
                 loadImageEl(rawUrl), loadImageEl(snap.base), loadImageEl(snap.mask)
             ]);
-            return compositeInpaintCanvas(rawImg, baseImg, maskImg, snap.w, snap.h, snap.feather).toDataURL('image/png');
+            return compositeToDataUrl(rawImg, baseImg, maskImg, snap.w, snap.h, snap.feather);
+        }
+        function compositeToDataUrl(rawImg, baseImg, maskImg, w, h, featherSetting, scratch) {
+            const out = compositeInpaintCanvas(rawImg, baseImg, maskImg, w, h, featherSetting, null, scratch);
+            const url = out.toDataURL('image/png');
+            releaseCanvas(out);
+            return url;
         }
 
         // Synchronous core of compositeInpaint: works on already-loaded
         // sources (images or canvases), so the mask editor can redraw its
-        // preview on every stroke without re-decoding anything.
-        function compositeInpaintCanvas(rawImg, baseImg, maskImg, w, h, featherSetting, out) {
-            const feathered = featheredMaskCanvas(maskImg, w, h, featherSetting);
+        // preview on every stroke without re-decoding anything. `scratch`
+        // keeps the work canvases for the next call; without it they are
+        // released before returning.
+        function compositeInpaintCanvas(rawImg, baseImg, maskImg, w, h, featherSetting, out, scratch) {
+            const sc = scratch || {};
+            const feathered = featheredMaskCanvas(maskImg, w, h, featherSetting, sc);
 
-            const clipped = document.createElement('canvas');
-            clipped.width = w; clipped.height = h;
+            const clipped = sizedCanvas(sc, 'clipped', w, h);
             const cctx = clipped.getContext('2d');
             cctx.drawImage(rawImg, 0, 0, w, h);
             cctx.globalCompositeOperation = 'destination-in';
             cctx.drawImage(feathered, 0, 0);
+            cctx.globalCompositeOperation = 'source-over';
 
             if (!out) {
                 out = document.createElement('canvas');
@@ -1368,6 +1459,7 @@
             octx.clearRect(0, 0, w, h);
             octx.drawImage(baseImg, 0, 0, w, h);
             octx.drawImage(clipped, 0, 0);
+            if (!scratch) releaseScratch(sc);
             return out;
         }
 
@@ -1497,21 +1589,29 @@
             const hint = document.getElementById('previewHint');
             grid.innerHTML = '';
 
+            // Built with DOM calls: putting the data: URL into innerHTML (and
+            // an onclick string) copied every multi-MB image several times.
             uploadedImages.forEach(img => {
                 const div = document.createElement('div');
                 div.className = "preview-container aspect-square bg-secondary";
+                const media = document.createElement(img.isVideo ? 'video' : 'img');
+                media.className = 'w-full h-full object-cover';
+                if (img.isVideo) { media.muted = true; media.playsInline = true; }
+                media.src = img.url;
+                media.addEventListener('click', () => enlarge(img.url, img.isVideo ? 'video' : undefined));
+                div.appendChild(media);
                 if (img.isVideo) {
-                    div.innerHTML = `
-                        <video src="${img.url}" muted playsinline class="w-full h-full object-cover" onclick="enlarge('${img.url}','video')"></video>
-                        <div class="absolute inset-0 flex items-center justify-center text-white text-xl" style="pointer-events:none">▶</div>
-                        <button class="delete-btn" onclick="removeImg(${img.id})">&times;</button>
-                    `;
-                } else {
-                    div.innerHTML = `
-                        <img src="${img.url}" class="w-full h-full object-cover" onclick="enlarge('${img.url}')">
-                        <button class="delete-btn" onclick="removeImg(${img.id})">&times;</button>
-                    `;
+                    const play = document.createElement('div');
+                    play.className = 'absolute inset-0 flex items-center justify-center text-white text-xl';
+                    play.style.pointerEvents = 'none';
+                    play.textContent = '▶';
+                    div.appendChild(play);
                 }
+                const del = document.createElement('button');
+                del.className = 'delete-btn';
+                del.innerHTML = '&times;';
+                del.addEventListener('click', () => removeImg(img.id));
+                div.appendChild(del);
                 grid.appendChild(div);
             });
 
@@ -1607,12 +1707,16 @@
         const HISTORY_STORE = 'images';
         const JOBS_STORE = 'jobs';
         const DRAFT_STORE = 'draft';
+        // Light copy of each history record (prompt, thumb, …) so listing,
+        // counting and trimming never read the full images. A history of a
+        // hundred 4K pictures is gigabytes of data to walk through.
+        const HMETA_STORE = 'hmeta';
         const HISTORY_MAX_IMAGE = 100;
         const HISTORY_MAX_VIDEO = 10;
 
         function openHistoryDb() {
             return new Promise((resolve, reject) => {
-                const req = indexedDB.open(HISTORY_DB, 3);
+                const req = indexedDB.open(HISTORY_DB, 4);
                 req.onupgradeneeded = () => {
                     const db = req.result;
                     if (!db.objectStoreNames.contains(HISTORY_STORE)) {
@@ -1624,6 +1728,11 @@
                     }
                     if (!db.objectStoreNames.contains(DRAFT_STORE)) {
                         db.createObjectStore(DRAFT_STORE);
+                    }
+                    if (!db.objectStoreNames.contains(HMETA_STORE)) {
+                        const m = db.createObjectStore(HMETA_STORE, { keyPath: 'id' });
+                        m.createIndex('type', 'type');
+                        m.createIndex('timestamp', 'timestamp');
                     }
                 };
                 req.onsuccess = () => resolve(req.result);
@@ -1672,6 +1781,78 @@
             } catch (_) { return []; }
         }
 
+        function historyMetaOf(rec) {
+            return { id: rec.id, type: rec.type || 'image', prompt: rec.prompt, model: rec.model, res: rec.res, ratio: rec.ratio, timestamp: rec.timestamp, thumb: rec.thumb || null, isInpaint: !!rec.inpaint };
+        }
+        function idbDone(tx) {
+            return new Promise((resolve, reject) => {
+                tx.oncomplete = () => resolve();
+                tx.onerror = tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction failed'));
+            });
+        }
+
+        // Builds the light index from the full records when it is missing
+        // or out of step (first start after the update). This is the one
+        // time every record is read; afterwards each write keeps it in step.
+        // At most once per session, so a record that can't be read doesn't
+        // make every later call walk the whole history again.
+        let historyMetaRebuild = null, historyMetaRebuilt = false;
+        async function historyEnsureMeta(db) {
+            if (historyMetaRebuilt && !historyMetaRebuild) return;
+            const tx = db.transaction([HISTORY_STORE, HMETA_STORE], 'readonly');
+            const nq = tx.objectStore(HISTORY_STORE).count(), mq = tx.objectStore(HMETA_STORE).count();
+            await idbDone(tx);
+            if (nq.result === mq.result) return;
+            if (!historyMetaRebuild) {
+                historyMetaRebuilt = true;
+                historyMetaRebuild = (async () => {
+                    const list = await new Promise((resolve) => {
+                        const out = [];
+                        const rt = db.transaction(HISTORY_STORE, 'readonly');
+                        const cur = rt.objectStore(HISTORY_STORE).openCursor();
+                        cur.onsuccess = () => {
+                            const c = cur.result;
+                            if (!c) { resolve(out); return; }
+                            out.push(historyMetaOf(c.value));
+                            c.continue();
+                        };
+                        cur.onerror = () => resolve(out);
+                    });
+                    const wt = db.transaction(HMETA_STORE, 'readwrite');
+                    const ms = wt.objectStore(HMETA_STORE);
+                    ms.clear();
+                    list.forEach(m => ms.put(m));
+                    await idbDone(wt);
+                })().finally(() => { historyMetaRebuild = null; });
+            }
+            await historyMetaRebuild;
+        }
+
+        // Keep the newest HISTORY_MAX_IMAGE images / HISTORY_MAX_VIDEO videos.
+        // Walks the timestamp index by key only — no record is read.
+        function trimHistory(db) {
+            const tx = db.transaction([HISTORY_STORE, HMETA_STORE], 'readwrite');
+            const store = tx.objectStore(HISTORY_STORE), meta = tx.objectStore(HMETA_STORE);
+            const caps = { image: HISTORY_MAX_IMAGE, video: HISTORY_MAX_VIDEO };
+            const counts = { image: 0, video: 0 };
+            const videos = new Set();
+            const vq = meta.index('type').openKeyCursor(IDBKeyRange.only('video'));
+            vq.onsuccess = () => {
+                const v = vq.result;
+                if (v) { videos.add(v.primaryKey); v.continue(); return; }
+                const cur = meta.index('timestamp').openKeyCursor(null, 'prev');
+                cur.onsuccess = () => {
+                    const c = cur.result;
+                    if (!c) return;
+                    const t = videos.has(c.primaryKey) ? 'video' : 'image';
+                    counts[t]++;
+                    if (counts[t] > caps[t]) { store.delete(c.primaryKey); meta.delete(c.primaryKey); }
+                    c.continue();
+                };
+            };
+            return idbDone(tx);
+        }
+
         async function addToHistory(record) {
             if (!record.type) record.type = 'image';
             if (record.type === 'image' && !record.thumb) {
@@ -1680,31 +1861,17 @@
             let newId = null;
             try {
                 const db = await openHistoryDb();
-                await new Promise((resolve, reject) => {
-                    const tx = db.transaction(HISTORY_STORE, 'readwrite');
+                try {
+                    await historyEnsureMeta(db);
+                    const tx = db.transaction([HISTORY_STORE, HMETA_STORE], 'readwrite');
                     const req = tx.objectStore(HISTORY_STORE).add(record);
-                    req.onsuccess = () => { newId = req.result; };
-                    tx.oncomplete = resolve;
-                    tx.onerror = () => reject(tx.error);
-                });
-                await new Promise((resolve) => {
-                    const tx = db.transaction(HISTORY_STORE, 'readwrite');
-                    const store = tx.objectStore(HISTORY_STORE);
-                    const counts = { image: 0, video: 0 };
-                    const caps = { image: HISTORY_MAX_IMAGE, video: HISTORY_MAX_VIDEO };
-                    const cursorReq = store.index('timestamp').openCursor(null, 'prev');
-                    cursorReq.onsuccess = (e) => {
-                        const c = e.target.result;
-                        if (!c) return;
-                        const t = (c.value && c.value.type) || 'image';
-                        counts[t] = (counts[t] || 0) + 1;
-                        if (counts[t] > (caps[t] || HISTORY_MAX_IMAGE)) c.delete();
-                        c.continue();
+                    req.onsuccess = () => {
+                        newId = req.result;
+                        tx.objectStore(HMETA_STORE).put({ ...historyMetaOf(record), id: newId });
                     };
-                    cursorReq.onerror = () => resolve();
-                    tx.oncomplete = resolve;
-                });
-                db.close();
+                    await idbDone(tx);
+                    await trimHistory(db);
+                } finally { db.close(); }
                 updateHistoryCount();
             } catch (e) {
                 console.warn('history write failed:', e);
@@ -1728,28 +1895,20 @@
             }
         }
 
-        // Lightweight metadata (id, prompt, thumb…) via cursor — never holds
-        // more than one full record in memory at a time, so a big history
-        // can't blow the memory budget the way getAll() did.
+        // Lightweight metadata (id, prompt, thumb…) from the light index —
+        // the full records are never read for the list.
         async function getHistoryMeta() {
             try {
                 const db = await openHistoryDb();
-                const list = await new Promise((resolve) => {
-                    const out = [];
-                    const tx = db.transaction(HISTORY_STORE, 'readonly');
-                    const cur = tx.objectStore(HISTORY_STORE).openCursor();
-                    cur.onsuccess = (e) => {
-                        const c = e.target.result;
-                        if (!c) { resolve(out); return; }
-                        const v = c.value;
-                        out.push({ id: v.id, type: v.type || 'image', prompt: v.prompt, model: v.model, res: v.res, ratio: v.ratio, timestamp: v.timestamp, thumb: v.thumb || null, isInpaint: !!v.inpaint });
-                        c.continue();
-                    };
-                    cur.onerror = () => resolve(out);
-                });
-                db.close();
-                return list.sort((a, b) => b.timestamp - a.timestamp);
+                try {
+                    await historyEnsureMeta(db);
+                    const tx = db.transaction(HMETA_STORE, 'readonly');
+                    const rq = tx.objectStore(HMETA_STORE).getAll();
+                    await idbDone(tx);
+                    return (rq.result || []).sort((a, b) => b.timestamp - a.timestamp);
+                } finally { db.close(); }
             } catch (e) {
+                console.warn('history list failed:', e);
                 return [];
             }
         }
@@ -1757,13 +1916,13 @@
         async function putHistory(rec) {
             try {
                 const db = await openHistoryDb();
-                await new Promise((res) => {
-                    const tx = db.transaction(HISTORY_STORE, 'readwrite');
+                try {
+                    const tx = db.transaction([HISTORY_STORE, HMETA_STORE], 'readwrite');
                     tx.objectStore(HISTORY_STORE).put(rec);
-                    tx.oncomplete = res; tx.onerror = res;
-                });
-                db.close();
-            } catch (_) {}
+                    tx.objectStore(HMETA_STORE).put(historyMetaOf(rec));
+                    await idbDone(tx);
+                } finally { db.close(); }
+            } catch (e) { console.warn('history update failed:', e); }
         }
 
         // Downscale an image data URL to a small JPEG thumbnail (~320px).
@@ -1785,7 +1944,9 @@
                         ctx.imageSmoothingEnabled = true;
                         ctx.imageSmoothingQuality = 'high';
                         ctx.drawImage(img, 0, 0, cw, ch);
-                        resolve(c.toDataURL('image/jpeg', 0.85));
+                        const url = c.toDataURL('image/jpeg', 0.85);
+                        releaseCanvas(c);
+                        resolve(url);
                     } catch (_) { resolve(null); }
                 };
                 img.onerror = () => resolve(null);
@@ -1796,13 +1957,12 @@
         async function clearHistory() {
             try {
                 const db = await openHistoryDb();
-                await new Promise((resolve) => {
-                    const tx = db.transaction(HISTORY_STORE, 'readwrite');
+                try {
+                    const tx = db.transaction([HISTORY_STORE, HMETA_STORE], 'readwrite');
                     tx.objectStore(HISTORY_STORE).clear();
-                    tx.oncomplete = resolve;
-                    tx.onerror = resolve;
-                });
-                db.close();
+                    tx.objectStore(HMETA_STORE).clear();
+                    await idbDone(tx);
+                } finally { db.close(); }
             } catch (_) {}
         }
 
@@ -1990,21 +2150,15 @@
         async function updateHistoryCount() {
             try {
                 const db = await openHistoryDb();
-                const counts = await new Promise((resolve) => {
-                    const tx = db.transaction(HISTORY_STORE, 'readonly');
-                    const store = tx.objectStore(HISTORY_STORE);
-                    const c = { image: 0, video: 0 };
-                    const cur = store.openCursor();
-                    cur.onsuccess = (e) => {
-                        const k = e.target.result;
-                        if (!k) { resolve(c); return; }
-                        const t = (k.value && k.value.type) || 'image';
-                        c[t] = (c[t] || 0) + 1;
-                        k.continue();
-                    };
-                    cur.onerror = () => resolve(c);
-                });
-                db.close();
+                let counts;
+                try {
+                    await historyEnsureMeta(db);
+                    const tx = db.transaction(HMETA_STORE, 'readonly');
+                    const ms = tx.objectStore(HMETA_STORE);
+                    const all = ms.count(), vids = ms.index('type').count('video');
+                    await idbDone(tx);
+                    counts = { image: all.result - vids.result, video: vids.result };
+                } finally { db.close(); }
                 const el = document.getElementById('historyCount');
                 if (!counts.image && !counts.video) el.textContent = '';
                 else if (!counts.video) el.textContent = `${counts.image} / ${HISTORY_MAX_IMAGE}`;
@@ -2382,7 +2536,7 @@
         // adds a result slot on top of the output stack, and runs independently.
 
         let activeGenerations = 0;
-        const APP_BUILD = 'b55';
+        const APP_BUILD = 'b56';
         function updateGlobalStatus() {
             const s = document.getElementById('statusMsg');
             s.style.color = '#a0a0a0';
@@ -3118,7 +3272,7 @@
             if (savedPrompt && !promptEl.value) promptEl.value = savedPrompt;
             const [d, uploads] = await Promise.all([idbDraft('get', 'settings'), idbDraft('get', 'uploads')]);
             // Anything uploaded while the read was in flight still needs saving.
-            const addedMeanwhile = uploadedImages.length > 0;
+            let addedMeanwhile = uploadedImages.length > 0;
             draftRestoring = true;
             try {
                 if (d) {
@@ -3130,25 +3284,22 @@
                     if (d.videoAspect) document.getElementById('videoAspectSelect').value = d.videoAspect;
                     if (savedPrompt === null && d.prompt && !promptEl.value) promptEl.value = d.prompt;
                 }
-                const restored = (Array.isArray(uploads) ? uploads : []).filter(u => u && u.url).map(u => ({
-                    id: Date.now() + Math.random(), data: u.url.split(',')[1], mime: u.mime, url: u.url, isVideo: !!u.isVideo, w: u.w || 0, h: u.h || 0
+                // The app always opens in Table view, and switching to Classic
+                // rebuilds its images (and inpaint editor) from the table
+                // selection — so only video references are restored. The
+                // stored list is rewritten without the images, so they aren't
+                // read into memory again on the next start.
+                const all = (Array.isArray(uploads) ? uploads : []).filter(u => u && u.url);
+                const restored = all.filter(u => u.isVideo).map(u => ({
+                    id: Date.now() + Math.random(), data: u.url.split(',')[1], mime: u.mime, url: u.url, isVideo: true, w: u.w || 0, h: u.h || 0
                 }));
                 if (restored.length) {
                     uploadedImages = restored.concat(uploadedImages).slice(0, 20);
                     renderPreviews();
                 }
-                if (d && (d.mode === 'VIDEO' || d.mode === 'INPAINT')) setMode(d.mode);
-                if (d && d.mode === 'INPAINT' && d.inpaint) {
-                    const src = d.inpaint.src || (inpaintHeldRef && inpaintHeldRef.url);
-                    if (src) {
-                        await loadInpaintBase(src);
-                        if (d.inpaint.mask) {
-                            const m = await loadImageEl(d.inpaint.mask);
-                            maskCtx().drawImage(m, 0, 0, maskCanvas.width, maskCanvas.height);
-                        }
-                    }
-                    document.getElementById('featherRange').value = d.inpaint.feather || 0;
-                }
+                if (restored.length !== all.length) addedMeanwhile = true;
+                if (d && d.mode === 'VIDEO') setMode(d.mode);
+                if (d && d.inpaint) document.getElementById('featherRange').value = d.inpaint.feather || 0;
             } catch (e) {
                 console.warn('draft restore failed:', e);
             } finally {
@@ -3244,45 +3395,147 @@
         }
 
         // ---- Persistence -------------------------------------------------
-        function tbIdb(op, key, value) {
-            return openHistoryDb().then((db) => new Promise((resolve) => {
-                const tx = db.transaction(DRAFT_STORE, op === 'get' ? 'readonly' : 'readwrite');
-                const store = tx.objectStore(DRAFT_STORE);
-                const rq = op === 'get' ? store.get(key) : op === 'delete' ? store.delete(key) : store.put(value, key);
-                let result = null;
-                rq.onsuccess = () => { result = rq.result; };
-                tx.oncomplete = () => { db.close(); resolve(op === 'get' ? result : true); };
-                tx.onerror = tx.onabort = () => { db.close(); resolve(null); };
-            })).catch((e) => { console.warn('table ' + op + ' failed:', e); return null; });
+        // Image content ({url, mask, gen}) is stored once per version under
+        // its own key and read only when it is needed (generate, viewer,
+        // mask editor, Classic). Memory holds just the small thumbnails.
+        // Table items and undo snapshots point at a version by key (`v`),
+        // so Clear Table, trash, undo and redo never copy or rewrite image
+        // data — holding every picture as a multi-MB string is what got the
+        // page killed on iOS. Keys:
+        //   table_meta     layout of the table {items: [{id, v, x, y, …}], sel}
+        //   table_undo     undo/redo snapshots (layout + v only)
+        //   tbuv:…         a content version; tbl:<id> = version from before b56
+        //   tbth:<v>       {thumb, mthumb} of version v
+        const TB_THUMB_PREFIX = 'tbth:';
+
+        // All table storage work runs one operation at a time, in order: a
+        // version is written before any layout that points at it, a read sees
+        // every earlier write, and only one large value is in flight.
+        let tbQueue = Promise.resolve();
+        function tbEnqueue(fn) {
+            const p = tbQueue.then(fn).catch((e) => { console.warn('table store failed:', e); return null; });
+            tbQueue = p;
+            return p;
         }
-        // Reads many keys over one connection and one transaction. Opening a
-        // connection per key (dozens at once, each carrying megabytes of
-        // image data) is enough to get the page killed on iOS.
-        function tbIdbGetMany(keys, onValue) {
-            if (!keys.length) return Promise.resolve();
+        function tbIdle() { return tbEnqueue(() => true); }
+
+        // One transaction on the draft store. Resolves with a box holding
+        // what body() put into box.value, or null if the transaction failed.
+        function tbTx(mode, body) {
             return openHistoryDb().then((db) => new Promise((resolve) => {
-                const tx = db.transaction(DRAFT_STORE, 'readonly');
-                const store = tx.objectStore(DRAFT_STORE);
-                keys.forEach((k) => {
-                    const rq = store.get(k);
-                    rq.onsuccess = () => { if (rq.result != null) onValue(k, rq.result); };
-                });
-                tx.oncomplete = () => { db.close(); resolve(); };
-                tx.onerror = tx.onabort = () => { db.close(); resolve(); };
-            })).catch((e) => { console.warn('table getMany failed:', e); });
+                let tx;
+                try { tx = db.transaction(DRAFT_STORE, mode); } catch (e) { db.close(); console.warn('table tx failed:', e); resolve(null); return; }
+                const box = { value: undefined };
+                tx.oncomplete = () => { db.close(); resolve(box); };
+                tx.onerror = tx.onabort = () => { db.close(); resolve(null); };
+                try { body(tx.objectStore(DRAFT_STORE), box); } catch (e) { console.warn('table tx failed:', e); try { tx.abort(); } catch (_) {} }
+            })).catch((e) => { console.warn('table store failed:', e); return null; });
+        }
+        // {ok, value}: ok is false only when the read itself failed.
+        function tbRead(key) {
+            return tbEnqueue(() => tbTx('readonly', (s, box) => {
+                const rq = s.get(key);
+                rq.onsuccess = () => { box.value = rq.result; };
+            })).then(b => (b ? { ok: true, value: b.value } : { ok: false }));
+        }
+        function tbWrite(puts) {
+            return tbEnqueue(() => tbTx('readwrite', (s) => { puts.forEach(([k, v]) => s.put(v, k)); }));
         }
 
-        function tbIdbWriteMany(puts, dels) {
-            if (!puts.length && !dels.length) return Promise.resolve(true);
-            return openHistoryDb().then((db) => new Promise((resolve) => {
-                const tx = db.transaction(DRAFT_STORE, 'readwrite');
-                const store = tx.objectStore(DRAFT_STORE);
-                puts.forEach(([k, v]) => store.put(v, k));
-                dels.forEach(k => store.delete(k));
-                tx.oncomplete = () => { db.close(); resolve(true); };
-                tx.onerror = tx.onabort = () => { db.close(); resolve(null); };
-            })).catch((e) => { console.warn('table writeMany failed:', e); return null; });
+        // Set when a read failed at load: nothing is garbage-collected then,
+        // since what looks unreferenced might just not have been read.
+        let tbStoreTrouble = false;
+        let tbWriteWarned = false;
+
+        let tbVerSeq = 0;
+        function tbNewVerKey() {
+            return TB_UNDO_V_PREFIX + Date.now().toString(36) + '-' + (tbVerSeq++).toString(36) + Math.random().toString(36).slice(2, 6);
         }
+
+        // Small PNG of a mask for the card overlay (the full mask is 2048 px).
+        function tbMaskThumb(maskUrl) {
+            return loadImageEl(maskUrl).then((img) => {
+                const k = Math.min(1, 768 / Math.max(img.naturalWidth, img.naturalHeight));
+                const c = document.createElement('canvas');
+                c.width = Math.max(1, Math.round(img.naturalWidth * k));
+                c.height = Math.max(1, Math.round(img.naturalHeight * k));
+                c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+                const url = c.toDataURL('image/png');
+                releaseCanvas(c);
+                return url;
+            }).catch(() => null);
+        }
+        async function tbThumbsFor(c, thumb) {
+            const t = thumb || await makeImageThumb(c.url).catch(() => null);
+            const m = (c.mask && c.mask.mask) ? await tbMaskThumb(c.mask.mask) : null;
+            return { thumb: t || c.url, mthumb: m || (c.mask && c.mask.mask) || null };
+        }
+
+        // Give an item new content: a fresh version, its thumbnails in
+        // memory, and the content itself on the item only until it is
+        // stored. Synchronous, so callers await the thumbnails first.
+        function tbAssign(item, c, th) {
+            const content = { url: c.url, mask: c.mask || null, gen: c.gen || null };
+            const v = tbNewVerKey();
+            item.v = v;
+            item.thumb = th.thumb;
+            item.mthumb = th.mthumb || null;
+            item._c = content;
+            tbWrite([[v, content], [TB_THUMB_PREFIX + v, { thumb: th.thumb, mthumb: th.mthumb || null }]]).then((ok) => {
+                if (ok) { if (item._c === content) item._c = null; return; }
+                // Kept in memory so it still works this session.
+                if (!tbWriteWarned) { tbWriteWarned = true; tbToast('Storage full — the table may not survive a reload'); }
+            });
+        }
+
+        // Full content of a version: {url, mask, gen}, or null.
+        async function tbContentByV(v) {
+            if (!v) return null;
+            const live = tbItems.find(i => i.v === v && i._c);
+            if (live) return live._c;
+            const r = await tbRead(v);
+            const c = r.ok ? r.value : null;
+            return (c && c.url) ? c : null;
+        }
+        function tbContent(item) {
+            if (!item) return Promise.resolve(null);
+            if (item._c) return Promise.resolve(item._c);
+            return tbContentByV(item.v);
+        }
+
+        // Thumbnails for versions: Map v -> {thumb, mthumb}. Versions saved
+        // before b56 have none of their own yet — those are built from the
+        // content once, one at a time, and stored.
+        async function tbLoadThumbs(vs) {
+            const out = new Map();
+            const uniq = [...new Set(vs.filter(Boolean))];
+            if (!uniq.length) return out;
+            const b = await tbEnqueue(() => tbTx('readonly', (s, box) => {
+                box.value = new Map();
+                uniq.forEach((v) => {
+                    const rq = s.get(TB_THUMB_PREFIX + v);
+                    rq.onsuccess = () => { if (rq.result && rq.result.thumb) box.value.set(v, rq.result); };
+                });
+            }));
+            if (!b) { tbStoreTrouble = true; return out; }
+            b.value.forEach((t, v) => out.set(v, t));
+            for (const v of uniq) {
+                if (out.has(v)) continue;
+                const r = await tbRead(v);
+                if (!r.ok) { tbStoreTrouble = true; continue; }
+                const c = r.value;
+                if (!c || !c.url) continue;
+                const t = await tbThumbsFor(c, c.thumb);
+                out.set(v, t);
+                tbWrite([[TB_THUMB_PREFIX + v, t]]);
+            }
+            return out;
+        }
+
+        function tbLayout(i) {
+            return { id: i.id, v: i.v, w: i.w, h: i.h, x: i.x, y: i.y, rot: i.rot, small: !!i.small, z: i.z, kind: i.kind || 'normal', historyId: i.historyId ?? null };
+        }
+        function tbSettled(i) { return !i.pending && !i.error && !!i.v; }
 
         let tbMetaTimer = null;
         function tbSaveMeta() {
@@ -3293,26 +3546,23 @@
             clearTimeout(tbMetaTimer);
             tbMetaTimer = null;
             if (!tbLoaded) return;
-            const items = tbItems.filter(i => !i.pending && !i.error).map(i => ({
-                id: i.id, w: i.w, h: i.h, x: i.x, y: i.y, rot: i.rot, small: !!i.small, z: i.z, kind: i.kind || 'normal', historyId: i.historyId ?? null
-            }));
+            const items = tbItems.filter(tbSettled).map(tbLayout);
             const ids = new Set(items.map(i => i.id));
-            return tbIdb('put', TB_META_KEY, { items, sel: tbSel.filter(id => ids.has(id)) });
+            return tbWrite([[TB_META_KEY, { items, sel: tbSel.filter(id => ids.has(id)) }]]);
         }
-        function tbSaveBlob(item) {
-            return tbIdb('put', TB_BLOB_PREFIX + item.id, { url: item.url, thumb: item.thumb, mask: item.mask || null, gen: item.gen || null });
-        }
+
         async function tbLoad() {
-            const meta = await tbIdb('get', TB_META_KEY);
+            const [m, u] = [await tbRead(TB_META_KEY), await tbRead(TB_UNDO_KEY)];
+            if (!m.ok || !u.ok) tbStoreTrouble = true;
+            const meta = m.value;
             const list = (meta && Array.isArray(meta.items)) ? meta.items : [];
-            const blobs = new Map();
-            await tbIdbGetMany(list.map(m => TB_BLOB_PREFIX + m.id), (k, v) => blobs.set(k, v));
-            const loaded = list.map((m) => {
-                const b = blobs.get(TB_BLOB_PREFIX + m.id);
-                if (!b || !b.url) return null;
-                return { ...m, url: b.url, thumb: b.thumb || b.url, mask: b.mask || null, gen: b.gen || null };
+            list.forEach((it) => { if (!it.v) it.v = TB_BLOB_PREFIX + it.id; });
+            const th = await tbLoadThumbs(list.map(it => it.v));
+            const loaded = list.map((it) => {
+                const t = th.get(it.v);
+                if (!t && !tbStoreTrouble) return null;   // content is gone
+                return { ...it, thumb: t ? t.thumb : null, mthumb: t ? t.mthumb || null : null };
             });
-            blobs.clear();
             // Anything added while loading (e.g. a fast import) stays on top.
             tbItems = loaded.filter(Boolean).concat(tbItems);
             tbItems.forEach((i) => {
@@ -3323,11 +3573,42 @@
             const ids = new Set(tbItems.map(i => i.id));
             tbSel = ((meta && meta.sel) || []).filter(id => ids.has(id)).concat(tbSel.filter(id => ids.has(id)));
             tbSel = [...new Set(tbSel)];
-            tbZ = tbItems.reduce((m, i) => Math.max(m, i.z || 0), 0) + 1;
+            tbZ = tbItems.reduce((mx, i) => Math.max(mx, i.z || 0), 0) + 1;
             tbLoaded = true;
+            tbLoadUndo(u.value);
             tbSaveMeta();
             tbRender();
-            tbLoadUndo();
+            tbScheduleGc();
+        }
+
+        // Versions nothing points at any more (removed prints, undo steps
+        // that fell off the end) are deleted. The references are collected
+        // when the deletion runs, so a version created meanwhile is safe.
+        let tbGcTimer = null;
+        let tbRestoring = null;   // snapshot being restored (off both stacks)
+        function tbScheduleGc() {
+            clearTimeout(tbGcTimer);
+            tbGcTimer = setTimeout(tbGc, 2500);
+        }
+        function tbGc() {
+            if (!tbLoaded || !tbUndoReady || tbStoreTrouble) return Promise.resolve();
+            return tbEnqueue(async () => {
+                const b = await tbTx('readonly', (s, box) => {
+                    const rq = s.getAllKeys();
+                    rq.onsuccess = () => { box.value = rq.result; };
+                });
+                if (!b || !Array.isArray(b.value)) return;
+                const refs = new Set();
+                tbItems.forEach((i) => { if (i.v) refs.add(i.v); if (i._job) tbJobVs(i._job).forEach(v => refs.add(v)); });
+                [...tbUndoStack, ...tbRedoStack, ...(tbRestoring ? [tbRestoring] : [])].forEach(sn => sn.forEach(i => refs.add(i.v)));
+                const dels = b.value.filter((k) => {
+                    if (typeof k !== 'string') return false;
+                    if (k.startsWith(TB_THUMB_PREFIX)) return !refs.has(k.slice(TB_THUMB_PREFIX.length));
+                    if (k.startsWith(TB_BLOB_PREFIX) || k.startsWith(TB_UNDO_V_PREFIX)) return !refs.has(k);
+                    return false;
+                });
+                if (dels.length) await tbTx('readwrite', (s) => { dels.forEach(k => s.delete(k)); });
+            });
         }
 
         // ---- Items -------------------------------------------------------
@@ -3344,11 +3625,13 @@
         }
 
         async function tbAddImage(url, w, h, extra) {
-            const item = tbPlace({ id: tbNewId(), url, w: w || 1, h: h || 1, kind: 'normal', mask: null, gen: null, ...(extra || {}) });
-            item.thumb = await makeImageThumb(url).catch(() => null) || url;
+            const ex = extra || {};
+            const content = { url, mask: ex.mask || null, gen: ex.gen || null };
+            const th = await tbThumbsFor(content);
+            const item = tbPlace({ id: ex.id ?? tbNewId(), w: w || 1, h: h || 1, kind: ex.kind || 'normal', historyId: ex.historyId ?? null });
             tbCheckpoint();
+            tbAssign(item, content, th);
             tbItems.push(item);
-            tbSaveBlob(item);
             tbSaveMeta();
             tbRender();
             return item;
@@ -3359,120 +3642,45 @@
             if (el) { el.remove(); tbEls.delete(id); }
             tbItems = tbItems.filter(i => i.id !== id);
             tbSel = tbSel.filter(s => s !== id);
-            tbIdb('delete', TB_BLOB_PREFIX + id);
             tbSaveMeta();
             tbRender();
         }
 
         // ---- Undo / redo ---------------------------------------------------
         // Snapshots of the settled table (pending/error cards are left out and
-        // survive a restore untouched). A finished generation is not an
-        // action: it is added to every stored snapshot so undo never takes a
-        // fresh result off the table.
+        // survive a restore untouched), layout + version key only. A finished
+        // generation is not an action: it is added to every stored snapshot
+        // so undo never takes a fresh result off the table.
         const TB_UNDO_MAX = 40;
         const tbUndoStack = [], tbRedoStack = [];
-        const TB_SNAP_KEYS = ['id', 'url', 'thumb', 'w', 'h', 'x', 'y', 'rot', 'small', 'z', 'kind', 'mask', 'gen', 'historyId'];
-        function tbSnapItem(i) { const o = {}; TB_SNAP_KEYS.forEach(k => { o[k] = i[k]; }); return o; }
-        function tbSnapshot() { return tbItems.filter(i => !i.pending && !i.error).map(tbSnapItem); }
+        function tbSnapshot() { return tbItems.filter(tbSettled).map(tbLayout); }
         function tbUndoUi() {
             document.getElementById('tbUndoBtn').disabled = !tbUndoStack.length;
             document.getElementById('tbRedoBtn').disabled = !tbRedoStack.length;
             tbSaveUndo();
         }
 
-        // Persistence: each snapshot is stored as layout only; image content
-        // ({url, thumb, mask, gen}) lives once per distinct version under its
-        // own key and is shared by every snapshot that uses it.
-        const TB_CONTENT_KEYS = ['url', 'thumb', 'mask', 'gen'];
-        const tbUndoVers = new Map();   // item id -> [{key, c}]
-        let tbUndoSeq = 0, tbUndoTimer = null, tbUndoReady = false;
-        function tbShallowEq(a, b) {
-            if (a === b) return true;
-            if (!a || !b) return false;
-            const ka = Object.keys(a), kb = Object.keys(b);
-            return ka.length === kb.length && ka.every(k => a[k] === b[k]);
-        }
-        function tbContentEq(a, b) {
-            return a.url === b.url && a.thumb === b.thumb && tbShallowEq(a.mask, b.mask) && tbShallowEq(a.gen, b.gen);
-        }
+        let tbUndoTimer = null, tbUndoReady = false;
         function tbSaveUndo() {
             if (!tbUndoReady) return;
             clearTimeout(tbUndoTimer);
             tbUndoTimer = setTimeout(tbSaveUndoNow, 600);
         }
         function tbSaveUndoNow() {
-            const used = new Set(), writes = [];
-            const enc = (snap) => snap.map((i) => {
-                const vers = tbUndoVers.get(i.id) || [];
-                let v = vers.find(x => tbContentEq(x.c, i));
-                if (!v) {
-                    const c = {};
-                    TB_CONTENT_KEYS.forEach(k => { c[k] = i[k] ?? null; });
-                    v = { key: TB_UNDO_V_PREFIX + Date.now().toString(36) + '-' + (tbUndoSeq++), c };
-                    vers.push(v);
-                    tbUndoVers.set(i.id, vers);
-                    writes.push(v);
-                }
-                used.add(v.key);
-                const o = { v: v.key };
-                TB_SNAP_KEYS.forEach(k => { if (!TB_CONTENT_KEYS.includes(k)) o[k] = i[k]; });
-                return o;
-            });
-            const rec = { undo: tbUndoStack.map(enc), redo: tbRedoStack.map(enc) };
-            const puts = writes.map(v => [v.key, v.c]);
-            puts.push([TB_UNDO_KEY, rec]);
-            // Drop versions no snapshot refers to any more.
-            const dels = [];
-            tbUndoVers.forEach((vers, id) => {
-                const keep = vers.filter(v => used.has(v.key));
-                vers.forEach(v => { if (!used.has(v.key)) dels.push(v.key); });
-                if (keep.length) tbUndoVers.set(id, keep); else tbUndoVers.delete(id);
-            });
-            tbIdbWriteMany(puts, dels);
+            clearTimeout(tbUndoTimer);
+            tbUndoTimer = null;
+            if (!tbUndoReady) return;
+            const copy = sn => sn.map(i => ({ ...i }));
+            const p = tbWrite([[TB_UNDO_KEY, { undo: tbUndoStack.map(copy), redo: tbRedoStack.map(copy) }]]);
+            tbScheduleGc();
+            return p;
         }
-        async function tbLoadUndo() {
-            const rec = await tbIdb('get', TB_UNDO_KEY);
+        function tbLoadUndo(rec) {
             if (rec && Array.isArray(rec.undo)) {
-                const keys = new Set();
-                [...rec.undo, ...(rec.redo || [])].forEach(sn => sn.forEach(i => keys.add(i.v)));
-                // Undo versions mostly hold the same pictures that are on the
-                // table already. IndexedDB hands back a fresh copy of every
-                // string, so without sharing them each image would sit in
-                // memory twice (or more) — swap equal content for one copy.
-                const pool = new Map();   // item id -> [content objects]
-                tbItems.forEach((i) => { if (!i.pending && !i.error) pool.set(i.id, [i]); });
-                const share = (id, c) => {
-                    const known = pool.get(id) || [];
-                    known.forEach((o) => {
-                        if (o.url === c.url) c.url = o.url;
-                        if (o.thumb === c.thumb) c.thumb = o.thumb;
-                        if (o.mask !== c.mask && tbShallowEq(o.mask, c.mask)) c.mask = o.mask;
-                        if (o.gen !== c.gen && tbShallowEq(o.gen, c.gen)) c.gen = o.gen;
-                    });
-                    known.push(c);
-                    pool.set(id, known);
-                };
-                const owner = new Map();  // version key -> item id
-                [...rec.undo, ...(rec.redo || [])].forEach(sn => sn.forEach(i => { if (!owner.has(i.v)) owner.set(i.v, i.id); }));
-                const contents = new Map();
-                await tbIdbGetMany([...keys], (k, c) => {
-                    if (!c || !c.url) return;
-                    share(owner.get(k), c);
-                    contents.set(k, c);
-                });
-                pool.clear();
-                const dec = (snap) => snap.filter(i => contents.has(i.v)).map((i) => {
-                    const c = contents.get(i.v);
-                    const vers = tbUndoVers.get(i.id) || [];
-                    if (!vers.some(x => x.key === i.v)) vers.push({ key: i.v, c });
-                    tbUndoVers.set(i.id, vers);
-                    const o = { ...i, ...c };
-                    delete o.v;
-                    return o;
-                });
+                const clean = sn => (Array.isArray(sn) ? sn.filter(i => i && i.v != null && i.id != null) : []);
                 // Anything already done this session stays on top.
-                tbUndoStack.unshift(...rec.undo.map(dec));
-                if (!tbRedoStack.length) tbRedoStack.push(...(rec.redo || []).map(dec));
+                tbUndoStack.unshift(...rec.undo.map(clean));
+                if (!tbRedoStack.length) tbRedoStack.push(...(Array.isArray(rec.redo) ? rec.redo : []).map(clean));
                 while (tbUndoStack.length > TB_UNDO_MAX) tbUndoStack.shift();
             }
             tbUndoReady = true;
@@ -3486,43 +3694,54 @@
         }
         function tbCheckpoint() { if (tbLoaded) tbPushUndoSnap(tbSnapshot()); }
         function tbAddToSnapshots(item) {
-            const it = tbSnapItem(item);
+            const it = tbLayout(item);
             [...tbUndoStack, ...tbRedoStack].forEach(snap => { if (!snap.some(i => i.id === it.id)) snap.push({ ...it }); });
             tbSaveUndo();
         }
-        function tbRestore(snap) {
-            const cur = new Map(tbItems.filter(i => !i.pending && !i.error).map(i => [i.id, i]));
-            const live = tbItems.filter(i => i.pending || i.error);
-            const next = snap.map(i => ({ ...i }));
-            const nextIds = new Set(next.map(i => i.id));
-            next.forEach((i) => {
-                const c = cur.get(i.id);
-                if (!c || c.url !== i.url || c.mask !== i.mask || c.gen !== i.gen) tbSaveBlob(i);
-            });
-            cur.forEach((c, id) => {
-                if (nextIds.has(id)) return;
-                tbIdb('delete', TB_BLOB_PREFIX + id);
-                const el = tbEls.get(id);
-                if (el) { el.remove(); tbEls.delete(id); }
-            });
-            tbItems = next.concat(live);
-            const ids = new Set(tbItems.map(i => i.id));
-            tbSel = tbSel.filter(id => ids.has(id));
-            tbZ = Math.max(tbZ, tbItems.reduce((m, i) => Math.max(m, i.z || 0), 0) + 1);
-            tbSaveMeta();
-            tbRender();
+        // Puts a snapshot on the table. Prints that are on the table in the
+        // same version keep their thumbnails; the others are read back.
+        async function tbRestore(snap) {
+            tbRestoring = snap;
+            try {
+                const have = new Set(tbItems.filter(i => i.v).map(i => i.v));
+                const th = await tbLoadThumbs(snap.filter(i => !have.has(i.v)).map(i => i.v));
+                const byV = new Map(tbItems.filter(i => i.v).map(i => [i.v, i]));
+                const live = tbItems.filter(i => i.pending || i.error);
+                const next = [];
+                snap.forEach((s) => {
+                    const src = byV.get(s.v);
+                    const t = src || th.get(s.v);
+                    if (!t) return;   // content gone
+                    next.push({ ...s, thumb: t.thumb, mthumb: t.mthumb || null, _c: (src && src._c) || null });
+                });
+                tbItems = next.concat(live);
+                const ids = new Set(tbItems.map(i => i.id));
+                tbSel = tbSel.filter(id => ids.has(id));
+                tbZ = Math.max(tbZ, tbItems.reduce((m, i) => Math.max(m, i.z || 0), 0) + 1);
+                tbSaveMeta();
+                tbRender();
+            } finally {
+                tbRestoring = null;
+            }
         }
-        function tbUndo() {
-            if (!tbUndoStack.length || tbG) return;
-            tbRedoStack.push(tbSnapshot());
-            tbRestore(tbUndoStack.pop());
-            tbUndoUi();
+        let tbUndoBusy = false;
+        async function tbUndo() {
+            if (!tbUndoStack.length || tbG || tbUndoBusy) return;
+            tbUndoBusy = true;
+            try {
+                const snap = tbUndoStack.pop();
+                tbRedoStack.push(tbSnapshot());
+                await tbRestore(snap);
+            } finally { tbUndoBusy = false; tbUndoUi(); }
         }
-        function tbRedo() {
-            if (!tbRedoStack.length || tbG) return;
-            tbUndoStack.push(tbSnapshot());
-            tbRestore(tbRedoStack.pop());
-            tbUndoUi();
+        async function tbRedo() {
+            if (!tbRedoStack.length || tbG || tbUndoBusy) return;
+            tbUndoBusy = true;
+            try {
+                const snap = tbRedoStack.pop();
+                tbUndoStack.push(tbSnapshot());
+                await tbRestore(snap);
+            } finally { tbUndoBusy = false; tbUndoUi(); }
         }
         document.addEventListener('keydown', (e) => {
             if (tbView !== 'TABLE' || !(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'z') return;
@@ -3610,12 +3829,12 @@
                 el.style.marginLeft = (-w / 2) + 'px';
                 el.style.marginTop = (-h / 2) + 'px';
                 const [img, ov, pend, badge] = el.children;
-                const src = item.thumb || item.url;
+                const src = item.thumb;
                 if (src && img.getAttribute('src') !== src) img.src = src;
                 img.style.visibility = src ? 'visible' : 'hidden';
-                const showMask = item.kind === 'masked' && item.mask && item.mask.mask;
+                const showMask = item.kind === 'masked' && !!item.mthumb;
                 ov.style.display = showMask ? 'block' : 'none';
-                if (showMask && ov.getAttribute('src') !== item.mask.mask) ov.src = item.mask.mask;
+                if (showMask && ov.getAttribute('src') !== item.mthumb) ov.src = item.mthumb;
                 pend.style.display = (item.pending || item.error) ? 'flex' : 'none';
                 pend.classList.toggle('err', !!item.error);
                 pend.querySelector('.slot-ring').style.display = item.pending ? 'block' : 'none';
@@ -3649,7 +3868,7 @@
         // [older, newer] (ids are creation timestamps), else null.
         function tbComparePair() {
             const s = tbSelected();
-            if (s.length !== 2 || s.some(i => !i.url || !i.w || !i.h)) return null;
+            if (s.length !== 2 || s.some(i => !i.v || !i.w || !i.h)) return null;
             const a = s[0].w / s[0].h, b = s[1].w / s[1].h;
             if (Math.abs(a - b) / a > 0.01) return null;
             return s[0].id <= s[1].id ? s : [s[1], s[0]];
@@ -3668,22 +3887,38 @@
             document.getElementById('tbCmpLine').style.left = p;
             document.getElementById('tbCmpOld').style.clipPath = `inset(0 calc(100% - ${p}) 0 0)`;
         }
-        function tbOpenCompare() {
+        // Full images are shown through blob: URLs, so no multi-MB data:
+        // string stays attached to the DOM while the overlay is open.
+        let tbCmpToken = 0;
+        const tbCmpUrls = [];
+        async function tbOpenCompare() {
             const pair = tbComparePair();
             if (!pair) return;
             const [older, newer] = pair;
-            document.getElementById('tbCmpOld').src = older.url;
-            document.getElementById('tbCmpNew').src = newer.url;
+            const tok = ++tbCmpToken;
+            const oldEl = document.getElementById('tbCmpOld'), newEl = document.getElementById('tbCmpNew');
+            oldEl.src = older.thumb; newEl.src = newer.thumb;
             tbCmp.ar = newer.w / newer.h;
             tbCmp.pos = 0.5;
             tbCmp.el.classList.add('open');
             tbCmpLayout();
+            const [co, cn] = [await tbContent(older), await tbContent(newer)];
+            if (tok !== tbCmpToken) return;
+            for (const [el, c] of [[oldEl, co], [newEl, cn]]) {
+                if (!c) continue;
+                const u = await dataUrlToObjectUrl(c.url);
+                if (tok !== tbCmpToken) { URL.revokeObjectURL(u); return; }
+                tbCmpUrls.push(u);
+                el.src = u;
+            }
         }
         function tbCloseCompare() {
+            tbCmpToken++;
             tbCmp.el.classList.remove('open');
             tbCmp.drag = false;
             document.getElementById('tbCmpOld').removeAttribute('src');
             document.getElementById('tbCmpNew').removeAttribute('src');
+            tbCmpUrls.splice(0).forEach(u => URL.revokeObjectURL(u));
         }
         (() => {
             const stage = document.getElementById('tbCmpStage');
@@ -3899,11 +4134,13 @@
             sel.forEach(i => tbRemove(i.id));
         });
 
+        // Only the layout changes: the pictures stay stored for undo and
+        // are deleted once no undo step refers to them any more.
         function tbClearTable() {
             if (!tbItems.length) return;
             if (!confirm('Clear the whole table? (History is kept.)')) return;
+            if (tbG) tbGestureEnd();
             tbCheckpoint();
-            tbIdbWriteMany([], tbItems.map(i => TB_BLOB_PREFIX + i.id));
             tbItems = [];
             tbSel = [];
             tbSaveMetaNow();
@@ -3991,33 +4228,47 @@
         tbVImg.addEventListener('load', tbVFit);
         window.addEventListener('resize', () => { if (tbVEl.classList.contains('open')) { tbVFit(); tbVSettle(false); } });
 
-        function tbOpenViewer(item) {
-            const url = item.url;
-            if (!url) return;
+        // Shows the thumbnail at once, then the full image as a blob: URL
+        // (the blob is also the file for Download/Share).
+        let tbVToken = 0, tbVUrl = null;
+        async function tbOpenViewer(item) {
+            if (!item || !item.v) return;
+            const tok = ++tbVToken;
             tbV.s = 1; tbV.tx = tbV.ty = 0; tbV.pts.clear(); tbV.tap = null;
             tbV.file = tbV.blob = null;
             tbVApply(false);
-            tbVImg.src = url;
-            const mime = tbMime(url);
-            const ext = (mime.split('/')[1] || 'png').replace('jpeg', 'jpg').replace(/\+.*/, '');
-            tbV.name = `nanobanana-${Date.now()}.${ext}`;
-            // Build the file up front: iOS only opens the share sheet from a
-            // tap if share() is called without awaiting anything first.
-            const want = url;
-            fetch(url).then(r => r.blob()).then((blob) => {
-                if (tbVImg.getAttribute('src') !== want) return;
-                tbV.blob = blob;
-                tbV.file = new File([blob], tbV.name, { type: blob.type || mime });
-            }).catch((e) => console.warn('viewer: could not prepare file', e));
+            if (item.thumb) tbVImg.src = item.thumb;
             tbVEl.classList.add('open');
             tbVFit();
+            const c = await tbContent(item);
+            if (tok !== tbVToken) return;
+            if (!c) { tbToast('Could not open image'); return; }
+            const mime = tbMime(c.url);
+            const ext = (mime.split('/')[1] || 'png').replace('jpeg', 'jpg').replace(/\+.*/, '');
+            const name = `nanobanana-${Date.now()}.${ext}`;
+            try {
+                // Build the file up front: iOS only opens the share sheet from
+                // a tap if share() is called without awaiting anything first.
+                const blob = await (await fetch(c.url)).blob();
+                if (tok !== tbVToken) return;
+                tbV.name = name;
+                tbV.blob = blob;
+                tbV.file = new File([blob], name, { type: blob.type || mime });
+                tbVUrl = URL.createObjectURL(blob);
+                tbVImg.src = tbVUrl;
+            } catch (e) {
+                console.warn('viewer: could not prepare file', e);
+                if (tok === tbVToken) tbVImg.src = c.url;
+            }
         }
 
         function tbCloseViewer() {
+            tbVToken++;
             tbVEl.classList.remove('open');
             tbV.pts.clear();
             tbVImg.removeAttribute('src');
             tbV.file = tbV.blob = null;
+            if (tbVUrl) { URL.revokeObjectURL(tbVUrl); tbVUrl = null; }
         }
 
         async function tbViewerSave() {
@@ -4093,27 +4344,30 @@
         document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && tbVEl.classList.contains('open')) tbCloseViewer(); });
 
         // ---- Long press / mask editor ------------------------------------
-        function tbLongPress(item) {
-            if (item.pending || item.error) return;
-            if (item.kind === 'masked') {
-                tbOpenMask({ mode: 'edit', itemId: item.id }, item.mask.base, item.mask.mask, item.mask.feather);
-            } else if (item.kind === 'genmask' && item.gen) {
-                tbAsk(item);
+        async function tbLongPress(item) {
+            if (item.pending || item.error || !item.v) return;
+            const c = await tbContent(item);
+            if (!tbFind(item.id)) return;
+            if (!c) { tbToast('Could not open image'); return; }
+            if (item.kind === 'masked' && c.mask) {
+                tbOpenMask({ mode: 'edit', itemId: item.id, content: c }, c.mask.base, c.mask.mask, c.mask.feather);
+            } else if (item.kind === 'genmask' && c.gen && c.gen.raw) {
+                tbAsk(item, c);
             } else {
-                tbOpenMask({ mode: 'new', itemId: item.id }, item.url, null, 12);
+                tbOpenMask({ mode: 'new', itemId: item.id, content: c }, c.url, null, 12);
             }
         }
 
-        function tbAsk(item) {
+        function tbAsk(item, c) {
             const m = document.getElementById('tbAskModal');
             const close = () => m.classList.remove('open');
             document.getElementById('tbAskEdit').onclick = () => {
                 close();
-                tbOpenMask({ mode: 'regen', itemId: item.id }, item.gen.base, item.gen.mask, item.gen.feather);
+                tbOpenMask({ mode: 'regen', itemId: item.id, content: c }, c.gen.base, c.gen.mask, c.gen.feather);
             };
             document.getElementById('tbAskNew').onclick = () => {
                 close();
-                tbOpenMask({ mode: 'new', itemId: item.id }, item.url, null, 12);
+                tbOpenMask({ mode: 'new', itemId: item.id, content: c }, c.url, null, 12);
             };
             document.getElementById('tbAskCancel').onclick = close;
             m.onclick = (e) => { if (e.target === m) close(); };
@@ -4126,6 +4380,11 @@
         let tbBrushMode = 'brush';
         const tbMaskUndo = [];
         let tbPainting = false;
+        // Work canvases of the live preview, reused for every redraw and
+        // released when the editor closes. Allocating fresh 2048 px canvases
+        // per feather tick runs iOS out of canvas memory.
+        const tbMaskScratch = {};
+        let tbMaskOpenSeq = 0;
 
         function tbSetBrush(m) {
             tbBrushMode = m;
@@ -4146,8 +4405,11 @@
         window.addEventListener('resize', tbFitStage);
 
         async function tbOpenMask(session, srcUrl, maskUrl, feather) {
-            let img;
+            const seq = ++tbMaskOpenSeq;
+            let img, maskImg = null;
             try { img = await loadImageEl(srcUrl); } catch (_) { tbToast('Could not open image'); return; }
+            if (maskUrl) { try { maskImg = await loadImageEl(maskUrl); } catch (_) {} }
+            if (seq !== tbMaskOpenSeq) return;
             // Same downscale as Classic's inpaint editor (long edge <= 2048).
             const scale = Math.min(1, 2048 / Math.max(img.naturalWidth, img.naturalHeight));
             const w = Math.max(1, Math.round(img.naturalWidth * scale));
@@ -4157,23 +4419,28 @@
             tbBaseC.getContext('2d').drawImage(img, 0, 0, w, h);
             const mctx = tbMaskC.getContext('2d');
             mctx.clearRect(0, 0, w, h);
-            if (maskUrl) {
-                try { mctx.drawImage(await loadImageEl(maskUrl), 0, 0, w, h); } catch (_) {}
-            }
+            if (maskImg) mctx.drawImage(maskImg, 0, 0, w, h);
             tbMaskUndo.length = 0;
-            tbMaskSession = { ...session, w, h, base: tbBaseC.toDataURL('image/jpeg', 0.92) };
+            // A JPEG that is already editor-sized is the base as it is —
+            // re-encoding it on every edit would only lose quality.
+            const reuse = scale === 1 && /^data:image\/jpeg/.test(srcUrl);
+            tbMaskSession = { ...session, w, h, base: reuse ? srcUrl : tbBaseC.toDataURL('image/jpeg', 0.92) };
             const stage = document.getElementById('tbStage');
             stage.classList.remove('tb-live', 'tb-painting');
             if (session.mode === 'regen') {
                 // Live preview: the stage shows the blended result instead of
                 // the original, recomputed locally after every stroke.
-                // Classic passes its gen data directly; Table looks up the item.
-                const gen = session.gen || (tbFind(session.itemId) || {}).gen;
+                // Classic passes its gen data directly; Table brings the content.
+                const gen = session.gen || (session.content || {}).gen;
                 try {
                     const sess = tbMaskSession;
                     const [raw, base] = await Promise.all([loadImageEl(gen.raw), loadImageEl(gen.base)]);
-                    if (tbMaskSession !== sess) return;
-                    sess.preview = { raw, base };
+                    if (tbMaskSession !== sess || seq !== tbMaskOpenSeq) return;
+                    // Keep the raw output at editor size only (a 4K decode is
+                    // four times the memory and slower to redraw).
+                    const rawC = sizedCanvas(tbMaskScratch, 'raw', w, h);
+                    rawC.getContext('2d').drawImage(raw, 0, 0, w, h);
+                    sess.preview = { raw: rawC, base };
                     stage.classList.add('tb-live');
                 } catch (_) { /* no raw → fall back to plain mask editing */ }
             }
@@ -4194,32 +4461,40 @@
             if (!s || !s.preview) return;
             const feather = parseInt(document.getElementById('tbFeather').value, 10) || 0;
             try {
-                compositeInpaintCanvas(s.preview.raw, s.preview.base, tbMaskC, s.w, s.h, feather, tbBaseC);
+                compositeInpaintCanvas(s.preview.raw, s.preview.base, tbMaskC, s.w, s.h, feather, tbBaseC, tbMaskScratch);
             } catch (e) { console.warn('preview blend failed:', e); }
             // Soft overlay while painting: feather blur in screen px.
             const r = tbMaskC.getBoundingClientRect();
             const blur = Math.max(2, Math.min(24, feather * Math.max(r.width, r.height) / 512));
             document.getElementById('tbStage').style.setProperty('--tb-mask-blur', blur.toFixed(1) + 'px');
         }
-        document.getElementById('tbFeather').addEventListener('input', tbUpdatePreview);
+        // The slider fires far more often than a frame: blend once per frame.
+        let tbPreviewRaf = 0;
+        function tbSchedulePreview() {
+            if (tbPreviewRaf) return;
+            tbPreviewRaf = requestAnimationFrame(() => { tbPreviewRaf = 0; tbUpdatePreview(); });
+        }
+        document.getElementById('tbFeather').addEventListener('input', tbSchedulePreview);
 
         function tbMaskClose() {
+            tbMaskOpenSeq++;
             document.getElementById('tbMaskModal').classList.remove('open');
             document.getElementById('tbStage').classList.remove('tb-live', 'tb-painting');
             tbMaskSession = null;
+            tbPainting = false;
+            tbMaskUndo.length = 0;
+            // Give the canvas memory back right away instead of whenever the
+            // garbage collector gets to it.
+            releaseScratch(tbMaskScratch);
+            tbBaseC.width = tbBaseC.height = tbMaskC.width = tbMaskC.height = 1;
         }
 
         function tbMaskPos(e) {
             const r = tbMaskC.getBoundingClientRect();
             return { x: (e.clientX - r.left) * (tbMaskC.width / r.width), y: (e.clientY - r.top) * (tbMaskC.height / r.height) };
         }
-        function tbPushUndo() {
-            try {
-                tbMaskUndo.push(tbMaskC.getContext('2d').getImageData(0, 0, tbMaskC.width, tbMaskC.height));
-                if (tbMaskUndo.length > 20) tbMaskUndo.shift();
-            } catch (_) {}
-        }
-        function tbMaskUndoStep() { const p = tbMaskUndo.pop(); if (p) { tbMaskC.getContext('2d').putImageData(p, 0, 0); tbUpdatePreview(); } }
+        function tbPushUndo() { pushMaskSnap(tbMaskUndo, tbMaskC); }
+        function tbMaskUndoStep() { const p = tbMaskUndo.pop(); if (p) { restoreMaskSnap(tbMaskC, p); tbUpdatePreview(); } }
         function tbMaskClear() { tbPushUndo(); tbMaskC.getContext('2d').clearRect(0, 0, tbMaskC.width, tbMaskC.height); tbUpdatePreview(); }
 
         tbMaskC.addEventListener('pointerdown', (e) => {
@@ -4235,7 +4510,7 @@
             ctx.lineCap = ctx.lineJoin = 'round';
             ctx.lineWidth = lw;
             ctx.globalCompositeOperation = tbBrushMode === 'erase' ? 'destination-out' : 'source-over';
-            ctx.strokeStyle = ctx.fillStyle = 'rgb(255,40,70)';
+            ctx.strokeStyle = ctx.fillStyle = MASK_COLOR;
             const { x, y } = tbMaskPos(e);
             ctx.beginPath(); ctx.arc(x, y, lw / 2, 0, Math.PI * 2); ctx.fill();
             ctx.beginPath(); ctx.moveTo(x, y);
@@ -4267,67 +4542,80 @@
 
         async function tbMaskFinish() {
             const s = tbMaskSession;
-            if (!s) return;
+            if (!s || s.finishing) return;
             if (tbMaskEmpty()) { tbToast('Paint the area to change first'); return; }
             const mask = { base: s.base, mask: tbMaskC.toDataURL('image/png'), feather: parseInt(document.getElementById('tbFeather').value, 10) || 0, w: s.w, h: s.h };
             if (s.mode === 'regen' && s.onDone) {
                 // Classic result slot: blend, hand the result back, done.
+                s.finishing = true;
                 try {
                     const url = s.preview
-                        ? compositeInpaintCanvas(s.preview.raw, s.preview.base, tbMaskC, s.w, s.h, mask.feather).toDataURL('image/png')
+                        ? compositeToDataUrl(s.preview.raw, s.preview.base, tbMaskC, s.w, s.h, mask.feather, tbMaskScratch)
                         : await compositeInpaint(s.gen.raw, { base: s.gen.base, mask: mask.mask, feather: mask.feather, w: s.gen.w, h: s.gen.h });
                     s.onDone(url, mask.mask, mask.feather);
                     tbMaskClose();
                 } catch (e) {
+                    s.finishing = false;
                     alert('Re-blend failed: ' + (e.message || e));
                 }
                 return;
             }
             const src = tbFind(s.itemId);
-            if (s.mode === 'edit' && src) {
-                tbCheckpoint();
-                src.mask = mask;
-                tbSaveBlob(src);
+            const c = s.content;
+            if (!src || !c) { tbMaskClose(); return; }
+            s.finishing = true;
+            if (s.mode === 'edit') {
                 tbMaskClose();
+                const content = { url: c.url, mask, gen: c.gen || null };
+                const th = await tbThumbsFor(content, src.thumb);
+                if (!tbFind(src.id)) return;
+                tbCheckpoint();
+                tbAssign(src, content, th);
+                tbSaveMeta();
                 tbRender();
                 return;
             }
-            if (s.mode === 'regen' && src && src.gen) {
+            if (s.mode === 'regen' && c.gen) {
                 const btn = document.getElementById('tbMaskFinish');
                 btn.textContent = 'Blending…';
+                let url;
                 try {
                     // Re-composite the same raw output through the new mask —
                     // no new generation, no cost.
-                    const url = s.preview
-                        ? compositeInpaintCanvas(s.preview.raw, s.preview.base, tbMaskC, s.w, s.h, mask.feather).toDataURL('image/png')
-                        : await compositeInpaint(src.gen.raw, { base: src.gen.base, mask: mask.mask, feather: mask.feather, w: src.gen.w, h: src.gen.h });
-                    tbCheckpoint();
-                    src.gen = { ...src.gen, mask: mask.mask, feather: mask.feather };
-                    src.url = url;
-                    src.thumb = await makeImageThumb(url).catch(() => null) || url;
-                    tbSaveBlob(src);
-                    if (src.historyId != null) updateHistoryImage(src.historyId, url, { mask: mask.mask, feather: mask.feather });
-                    tbMaskClose();
-                    tbRender();
+                    url = s.preview
+                        ? compositeToDataUrl(s.preview.raw, s.preview.base, tbMaskC, s.w, s.h, mask.feather, tbMaskScratch)
+                        : await compositeInpaint(c.gen.raw, { base: c.gen.base, mask: mask.mask, feather: mask.feather, w: c.gen.w, h: c.gen.h });
                 } catch (e) {
+                    s.finishing = false;
                     btn.textContent = 'Finish (re-blend)';
                     tbToast('Re-blend failed: ' + (e.message || e));
+                    return;
                 }
+                tbMaskClose();
+                const content = { url, mask: c.mask || null, gen: { ...c.gen, mask: mask.mask, feather: mask.feather } };
+                const th = await tbThumbsFor(content);
+                if (src.historyId != null) updateHistoryImage(src.historyId, url, { mask: mask.mask, feather: mask.feather });
+                if (!tbFind(src.id)) return;
+                tbCheckpoint();
+                tbAssign(src, content, th);
+                tbSaveMeta();
+                tbRender();
                 return;
             }
             // New mask → a yellow copy of the image carrying the mask.
-            if (!src) { tbMaskClose(); return; }
+            tbMaskClose();
+            const content = { url: c.url, mask, gen: null };
+            const th = await tbThumbsFor(content, src.thumb);
             tbCheckpoint();
             const copy = {
-                id: tbNewId(), url: src.url, thumb: src.thumb, w: s.w, h: s.h, kind: 'masked', mask, gen: null,
+                id: tbNewId(), w: s.w, h: s.h, kind: 'masked', historyId: null,
                 x: Math.min(0.95, src.x + 0.06), y: Math.min(0.95, src.y + 0.04), rot: src.small ? tbBacklogRot() : tbRand(-20, 20), small: src.small, z: tbZ++
             };
+            tbAssign(copy, content, th);
             tbItems.push(copy);
             tbSel = tbSel.filter(id => { const o = tbFind(id); return id !== src.id && (!o || o.kind !== 'masked'); });
             tbSel.unshift(copy.id);
-            tbSaveBlob(copy);
             tbSaveMeta();
-            tbMaskClose();
             tbRender();
         }
 
@@ -4358,35 +4646,57 @@
                 const ctx = c.getContext('2d');
                 ctx.drawImage(b, 0, 0, m.w, m.h);
                 ctx.drawImage(k, 0, 0, m.w, m.h);
-                return c.toDataURL('image/jpeg', 0.92);
+                const url = c.toDataURL('image/jpeg', 0.92);
+                releaseCanvas(c);
+                return url;
             });
         }
 
-        async function tbGenerate() {
+        // A job names its images by version only; the pictures are read
+        // when the request is built, so a waiting or failed card (kept for
+        // Retry) doesn't pin several full-size images in memory.
+        function tbJobVs(job) { return job.refs.map(r => r.v).concat(job.masked ? [job.masked.v] : []); }
+        async function tbBuildOpts(job) {
+            const load = async (v) => {
+                const c = await tbContentByV(v);
+                if (!c) throw new Error('A selected image is no longer available');
+                return c;
+            };
+            const uploads = [];
+            for (const r of job.refs) {
+                const c = await load(r.v);
+                uploads.push({ data: c.url.split(',')[1], mime: tbMime(c.url), isVideo: false, w: r.w, h: r.h });
+            }
+            const opts = { mode: job.masked ? 'INPAINT' : 'IMAGE', imageModel: job.imageModel, res: job.res, ratio: job.ratio, uploads };
+            if (job.masked) {
+                const m = (await load(job.masked.v)).mask;
+                if (!m) throw new Error('The masked image has no mask');
+                opts.inpaint = { base: m.base, marked: await tbMarked(m), mask: m.mask, feather: m.feather, w: m.w, h: m.h };
+            }
+            return opts;
+        }
+
+        function tbGenerate() {
             unlockAudio();
             const prompt = tbPromptEl.value.trim();
             if (!tbPreflight(prompt)) return;
             const sel = tbSelected();
             const masked = sel.find(i => i.kind === 'masked');
             const refs = sel.filter(i => i !== masked).slice(0, 20);
-            const opts = {
-                mode: masked ? 'INPAINT' : 'IMAGE',
-                imageModel: currentModel,
-                res: currentRes,
-                ratio: ratioSelect.value,
-                uploads: refs.map(i => ({ data: i.url.split(',')[1], mime: tbMime(i.url), isVideo: false, w: i.w, h: i.h }))
+            const job = {
+                prompt, imageModel: currentModel, res: currentRes, ratio: ratioSelect.value,
+                refs: refs.map(i => ({ v: i.v, w: i.w, h: i.h })),
+                masked: masked ? { v: masked.v } : null
             };
             let ar;
             if (masked) {
-                const m = masked.mask;
-                opts.inpaint = { base: m.base, marked: await tbMarked(m), mask: m.mask, feather: m.feather, w: m.w, h: m.h };
-                ar = m.w / m.h;
+                ar = masked.w / masked.h;
             } else {
-                const r = API_SUPPORTED_RATIOS.find(x => x.value === opts.ratio);
+                const r = API_SUPPORTED_RATIOS.find(x => x.value === job.ratio);
                 ar = r ? r.ratio : 1;
             }
-            const item = tbPlace({ id: tbNewId(), url: null, thumb: null, w: Math.round(1000 * ar), h: 1000, kind: 'normal', pending: true, status: 'Generating…' });
-            item._job = { prompt, opts };
+            const item = tbPlace({ id: tbNewId(), thumb: null, w: Math.round(1000 * ar), h: 1000, kind: 'normal', pending: true, status: 'Generating…' });
+            item._job = job;
             tbItems.push(item);
             tbRender();
             tbRun(item);
@@ -4402,11 +4712,13 @@
         }
 
         async function tbRun(item) {
-            const { prompt, opts } = item._job;
+            const job = item._job;
+            const prompt = job.prompt;
             const slot = { setStatus(t) { item.status = t.replace(/\s*\(safe to background\)/, ''); if (tbFind(item.id)) tbRender(); } };
             genStarted();
             let charged = 0;
             try {
+                const opts = await tbBuildOpts(job);
                 charged = chargeCredit(priceForImage(opts.imageModel, opts.res));
                 const out = opts.mode === 'INPAINT' ? await generateInpaint(prompt, opts, slot) : await generateImage(prompt, opts, slot);
                 adjustCredit((out.cost || charged) - charged);
@@ -4421,17 +4733,20 @@
                 if (tbFind(item.id)) {
                     let w = item.w, h = item.h;
                     try { const im = await loadImageEl(out.dataUrl); w = im.naturalWidth; h = im.naturalHeight; } catch (_) {}
-                    item.url = out.dataUrl;
-                    item.thumb = await makeImageThumb(out.dataUrl).catch(() => null) || out.dataUrl;
-                    item.w = w; item.h = h;
-                    item.pending = false; item.status = '';
-                    delete item._job;
-                    if (out.type === 'inpaint') { item.kind = 'genmask'; item.gen = { ...histRec.inpaint }; }
-                    item.historyId = await histP;
-                    tbAddToSnapshots(item);
-                    tbSaveBlob(item);
-                    tbSaveMeta();
-                    tbRender();
+                    const content = { url: out.dataUrl, mask: null, gen: out.type === 'inpaint' ? { ...histRec.inpaint } : null };
+                    const th = await tbThumbsFor(content);
+                    const historyId = await histP;
+                    if (tbFind(item.id)) {
+                        item.w = w; item.h = h;
+                        item.pending = false; item.status = '';
+                        delete item._job;
+                        if (out.type === 'inpaint') item.kind = 'genmask';
+                        item.historyId = historyId;
+                        tbAssign(item, content, th);
+                        tbAddToSnapshots(item);
+                        tbSaveMeta();
+                        tbRender();
+                    }
                 }
                 playRisingBing(false);
                 if (navigator.vibrate) navigator.vibrate(120);
@@ -4479,20 +4794,26 @@
         }
 
         // ---- Classic ⇄ Table sync ----------------------------------------
-        function tbAsUpload(i, url) {
-            const u = url || i.url;
+        function tbAsUpload(i, u) {
             return { id: i.id, data: u.split(',')[1], mime: tbMime(u), url: u, isVideo: false, w: i.w, h: i.h };
         }
 
         async function tbToClassic() {
             const sel = tbSelected();
-            const masked = sel.find(i => i.kind === 'masked');
-            const others = sel.filter(i => i !== masked);
+            let masked = sel.find(i => i.kind === 'masked');
+            const cm = masked ? await tbContent(masked) : null;
+            if (!cm || !cm.mask) masked = null;
+            const others = [];
+            for (const i of sel) {
+                if (i === masked || i.kind === 'masked') continue;
+                const c = await tbContent(i);
+                if (c) others.push(tbAsUpload(i, c.url));
+            }
             const videos = uploadedImages.filter(m => m.isVideo);
             inpaintHeldRef = null;
             if (masked) {
-                const m = masked.mask;
-                uploadedImages = [{ ...tbAsUpload(masked, m.base), w: m.w, h: m.h }].concat(others.map(i => tbAsUpload(i)), videos).slice(0, 20);
+                const m = cm.mask;
+                uploadedImages = [{ ...tbAsUpload(masked, m.base), w: m.w, h: m.h }].concat(others, videos).slice(0, 20);
                 renderPreviews();
                 inpaintSrcUrl = null;
                 if (currentMode !== 'INPAINT') setMode('INPAINT'); else moveFirstRefToEditor();
@@ -4503,7 +4824,7 @@
                     scheduleDraftSave();
                 } catch (e) { console.warn('mask transfer failed:', e); }
             } else {
-                uploadedImages = others.map(i => tbAsUpload(i)).concat(videos).slice(0, 20);
+                uploadedImages = others.concat(videos).slice(0, 20);
                 renderPreviews();
                 if (currentMode === 'INPAINT') setMode('IMAGE');
             }
@@ -4516,10 +4837,15 @@
             if (currentMode === 'INPAINT' && inpaintBaseUrl && !maskIsEmpty()) {
                 const mask = { base: inpaintBaseUrl, mask: maskCanvas.toDataURL('image/png'), feather: parseInt(document.getElementById('featherRange').value, 10) || 0, w: inpaintW, h: inpaintH };
                 const heldIsBase = inpaintHeldRef && inpaintHeldRef.url === inpaintSrcUrl;
-                let it = heldIsBase ? tbItems.find(i => i.id === inpaintHeldRef.id && i.kind === 'masked') : null;
-                if (it) {
-                    it.mask = mask;
-                    tbSaveBlob(it);
+                let it = heldIsBase ? tbItems.find(i => i.id === inpaintHeldRef.id && i.kind === 'masked' && i.v) : null;
+                const c = it ? await tbContent(it) : null;
+                if (it && c) {
+                    // Only a changed mask makes a new version.
+                    if (!c.mask || c.mask.mask !== mask.mask || c.mask.feather !== mask.feather) {
+                        const content = { url: c.url, mask, gen: c.gen || null };
+                        const th = await tbThumbsFor(content, it.thumb);
+                        tbAssign(it, content, th);
+                    }
                 } else {
                     it = await tbAddImage(inpaintBaseUrl, inpaintW, inpaintH, { kind: 'masked', mask });
                 }
@@ -4528,8 +4854,7 @@
             }
             const loaded = ((inpaintHeldRef && !skipHeld) ? [inpaintHeldRef] : []).concat(uploadedImages).filter(m => !m.isVideo && m.url);
             for (const m of loaded) {
-                let it = tbItems.find(i => i.id === m.id && !i.pending)
-                    || tbItems.find(i => i.url === m.url && i.kind !== 'masked' && !i.pending);
+                let it = tbItems.find(i => i.id === m.id && !i.pending);
                 if (!it) it = await tbAddImage(m.url, m.w, m.h, { id: m.id });
                 newSel.push(it.id);
             }
@@ -4537,6 +4862,23 @@
             tbSel = [...new Set(newSel)].filter(id => (tbFind(id) || {}).kind !== 'masked' || id === masks[0]);
             tbSaveMeta();
             tbRender();
+        }
+
+        // The table is the source of truth: Classic's images are rebuilt
+        // from the selection on every switch back, so the copies (and the
+        // inpaint canvases) are dropped while Table is showing.
+        function tbReleaseClassic() {
+            const vids = uploadedImages.filter(m => m.isVideo);
+            if (vids.length !== uploadedImages.length || inpaintHeldRef) {
+                inpaintHeldRef = null;
+                uploadedImages = vids;
+                renderPreviews();
+            }
+            inpaintLoadSeq++;
+            inpaintBaseUrl = null;
+            inpaintSrcUrl = null;
+            maskUndoStack.length = 0;
+            baseCanvas.width = baseCanvas.height = maskCanvas.width = maskCanvas.height = 1;
         }
 
         // ---- View switching ----------------------------------------------
@@ -4550,7 +4892,7 @@
             try {
                 if (!first) await draftReady;
                 if (v === 'TABLE') {
-                    if (!first) await tbFromClassic();
+                    if (!first) { await tbFromClassic(); tbReleaseClassic(); }
                     tbPromptEl.value = document.getElementById('prompt').value;
                     tbAdoptControls();
                     document.body.classList.add('table-on');
@@ -4676,10 +5018,12 @@
             [150, 350, 700, 1100].forEach((t) => setTimeout(() => { tbSyncViewport(); tbPromptEl.scrollTop = tbPromptEl.scrollHeight; }, t));
         });
 
-        document.addEventListener('visibilitychange', () => {
-            if (document.visibilityState === 'hidden' && tbMetaTimer) tbSaveMetaNow();
-        });
-        window.addEventListener('pagehide', () => { if (tbMetaTimer) tbSaveMetaNow(); });
+        function tbFlush() {
+            if (tbMetaTimer) tbSaveMetaNow();
+            if (tbUndoTimer) tbSaveUndoNow();
+        }
+        document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') tbFlush(); });
+        window.addEventListener('pagehide', tbFlush);
 
         // ---- Boot --------------------------------------------------------
         (async () => {
