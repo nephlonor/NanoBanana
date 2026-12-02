@@ -393,6 +393,7 @@
             <div class="px-4 pb-4 pt-1 text-[11px] text-gray-300">
                 <div id="diagStorage" class="leading-relaxed mb-3"></div>
                 <div class="flex flex-wrap gap-2 mb-4">
+                    <button id="diagGcBtn" class="px-3 py-2 bg-secondary rounded-lg text-[11px] font-bold active:scale-95 transition">Clean up now</button>
                     <button id="diagUndoBtn" class="px-3 py-2 bg-secondary rounded-lg text-[11px] font-bold active:scale-95 transition">Clear undo history</button>
                     <button id="diagCacheBtn" class="px-3 py-2 bg-secondary rounded-lg text-[11px] font-bold active:scale-95 transition">Recover &amp; clear leftover results</button>
                 </div>
@@ -1825,6 +1826,7 @@
                 };
                 req.onsuccess = () => resolve(req.result);
                 req.onerror = () => reject(req.error);
+                req.onblocked = () => { if (typeof diag !== 'undefined') diag.log('idb-blocked'); };
             });
         }
 
@@ -2627,7 +2629,7 @@
         // adds a result slot on top of the output stack, and runs independently.
 
         let activeGenerations = 0;
-        const APP_BUILD = 'b57';
+        const APP_BUILD = 'b58';
         diag.session.build = APP_BUILD;
         diag.saveSession();
         function updateGlobalStatus() {
@@ -3529,17 +3531,45 @@
         }
         function tbIdle() { return tbEnqueue(() => true); }
 
+        // Storage errors go to the diagnostics trail by name
+        // (QuotaExceededError = disk/quota full, UnknownError = the browser's
+        // database process failed, …), a few per session.
+        let tbLastStoreError = '', tbStoreErrorsLogged = 0;
+        function tbStoreError(e, where) {
+            const name = (e && (e.name || e.message)) || String(e || 'error');
+            tbLastStoreError = name;
+            console.warn('table store ' + where + ' failed:', e);
+            if (tbStoreErrorsLogged++ < 12) diag.log('idb-error', { where, name, msg: String((e && e.message) || '').slice(0, 120) });
+        }
+
         // One transaction on the draft store. Resolves with a box holding
         // what body() put into box.value, or null if the transaction failed.
+        // A transaction that doesn't finish within TB_TX_TIMEOUT counts as
+        // failed, so one stuck request can't hold up everything queued
+        // behind it (that froze the whole app).
+        const TB_TX_TIMEOUT = 30000;
         function tbTx(mode, body) {
-            return openHistoryDb().then((db) => new Promise((resolve) => {
-                let tx;
-                try { tx = db.transaction(DRAFT_STORE, mode); } catch (e) { db.close(); console.warn('table tx failed:', e); resolve(null); return; }
-                const box = { value: undefined };
-                tx.oncomplete = () => { db.close(); resolve(box); };
-                tx.onerror = tx.onabort = () => { db.close(); resolve(null); };
-                try { body(tx.objectStore(DRAFT_STORE), box); } catch (e) { console.warn('table tx failed:', e); try { tx.abort(); } catch (_) {} }
-            })).catch((e) => { console.warn('table store failed:', e); return null; });
+            return new Promise((resolve) => {
+                let done = false, db = null;
+                const finish = (v) => {
+                    if (done) return;
+                    done = true;
+                    clearTimeout(timer);
+                    if (db) { try { db.close(); } catch (_) {} }
+                    resolve(v);
+                };
+                const timer = setTimeout(() => { tbStoreError(new Error('timeout'), mode); finish(null); }, TB_TX_TIMEOUT);
+                openHistoryDb().then((d) => {
+                    db = d;
+                    if (done) { try { d.close(); } catch (_) {} return; }
+                    let tx;
+                    try { tx = d.transaction(DRAFT_STORE, mode); } catch (e) { tbStoreError(e, mode); finish(null); return; }
+                    const box = { value: undefined };
+                    tx.oncomplete = () => finish(box);
+                    tx.onabort = () => { tbStoreError(tx.error || new Error('aborted'), mode); finish(null); };
+                    try { body(tx.objectStore(DRAFT_STORE), box); } catch (e) { tbStoreError(e, mode); try { tx.abort(); } catch (_) {} }
+                }).catch((e) => { tbStoreError(e, 'open'); finish(null); });
+            });
         }
         // {ok, value}: ok is false only when the read itself failed.
         function tbRead(key) {
@@ -3594,8 +3624,11 @@
             tbWrite([[v, content], [TB_THUMB_PREFIX + v, { thumb: th.thumb, mthumb: th.mthumb || null }]]).then((ok) => {
                 if (ok) { if (item._c === content) item._c = null; return; }
                 // Kept in memory so it still works this session.
-                diag.log('store-fail', { mb: diagMb(content.url) });
-                if (!tbWriteWarned) { tbWriteWarned = true; tbToast('Storage full — the table may not survive a reload', 4000); }
+                diag.log('store-fail', { mb: diagMb(content.url), err: tbLastStoreError });
+                if (!tbWriteWarned) {
+                    tbWriteWarned = true;
+                    tbToast(/quota/i.test(tbLastStoreError) ? 'Storage full — the table may not survive a reload' : `Could not save (${tbLastStoreError || 'storage error'}) — the table may not survive a reload`, 4000);
+                }
             });
         }
 
@@ -3702,25 +3735,65 @@
             clearTimeout(tbGcTimer);
             tbGcTimer = setTimeout(tbGc, 2500);
         }
+        function tbIsTableKey(k) {
+            return typeof k === 'string' && (k.startsWith(TB_THUMB_PREFIX) || k.startsWith(TB_BLOB_PREFIX) || k.startsWith(TB_UNDO_V_PREFIX));
+        }
+        // Keys among `keys` that nothing points at, by the state right now.
+        function tbGarbage(keys) {
+            const refs = new Set();
+            tbItems.forEach((i) => { if (i.v) refs.add(i.v); if (i._job) tbJobVs(i._job).forEach(v => refs.add(v)); });
+            [...tbUndoStack, ...tbRedoStack, ...(tbRestoring ? [tbRestoring] : [])].forEach(sn => sn.forEach(i => refs.add(i.v)));
+            return keys.filter(k => tbIsTableKey(k) && !refs.has(k.startsWith(TB_THUMB_PREFIX) ? k.slice(TB_THUMB_PREFIX.length) : k));
+        }
+        function tbListKeys() {
+            return tbEnqueue(() => tbTx('readonly', (s, box) => {
+                const rq = s.getAllKeys();
+                rq.onsuccess = () => { box.value = rq.result; };
+            })).then(b => (b && Array.isArray(b.value) ? b.value : null));
+        }
+        function tbWhenVisible() {
+            if (document.visibilityState !== 'hidden') return Promise.resolve();
+            return new Promise((resolve) => {
+                const on = () => { if (document.visibilityState !== 'hidden') { document.removeEventListener('visibilitychange', on); resolve(); } };
+                document.addEventListener('visibilitychange', on);
+            });
+        }
+        // Deletes a few versions per transaction, each batch queued on its
+        // own with a pause before the next, so whatever the user does goes
+        // first. Earlier builds left thousands of stale versions behind
+        // (many GB); deleting them in one transaction blocked every other
+        // read and write for minutes and could take the page down with it.
+        const TB_GC_BATCH = 8;
+        let tbGcRunning = null, tbGcProgress = null, tbGcAgain = false;
         function tbGc() {
             if (!tbLoaded || !tbUndoReady || tbStoreTrouble) return Promise.resolve();
-            return tbEnqueue(async () => {
-                const b = await tbTx('readonly', (s, box) => {
-                    const rq = s.getAllKeys();
-                    rq.onsuccess = () => { box.value = rq.result; };
-                });
-                if (!b || !Array.isArray(b.value)) return;
-                const refs = new Set();
-                tbItems.forEach((i) => { if (i.v) refs.add(i.v); if (i._job) tbJobVs(i._job).forEach(v => refs.add(v)); });
-                [...tbUndoStack, ...tbRedoStack, ...(tbRestoring ? [tbRestoring] : [])].forEach(sn => sn.forEach(i => refs.add(i.v)));
-                const dels = b.value.filter((k) => {
-                    if (typeof k !== 'string') return false;
-                    if (k.startsWith(TB_THUMB_PREFIX)) return !refs.has(k.slice(TB_THUMB_PREFIX.length));
-                    if (k.startsWith(TB_BLOB_PREFIX) || k.startsWith(TB_UNDO_V_PREFIX)) return !refs.has(k);
-                    return false;
-                });
-                if (dels.length) await tbTx('readwrite', (s) => { dels.forEach(k => s.delete(k)); });
+            // Asked again while running: go over the keys once more afterwards.
+            if (tbGcRunning) { tbGcAgain = true; return tbGcRunning; }
+            tbGcRunning = (async () => {
+                const keys = await tbListKeys();
+                if (!keys) return;
+                const garbage = tbGarbage(keys);
+                if (!garbage.length) return;
+                // Content first: that's where the space is.
+                garbage.sort((a, b) => (a.startsWith(TB_THUMB_PREFIX) ? 1 : 0) - (b.startsWith(TB_THUMB_PREFIX) ? 1 : 0));
+                const total = garbage.length;
+                if (total > TB_GC_BATCH) diag.log('gc-start', { garbage: total, keys: keys.length });
+                tbGcProgress = { done: 0, total };
+                while (garbage.length) {
+                    await tbWhenVisible();
+                    if (tbGcProgress.done) await sleep(150);
+                    const batch = tbGarbage(garbage.splice(0, TB_GC_BATCH));   // re-checked: still unused?
+                    if (!batch.length) continue;
+                    const ok = await tbEnqueue(() => tbTx('readwrite', (s) => { batch.forEach(k => s.delete(k)); }));
+                    if (!ok) { diag.log('gc-fail', { done: tbGcProgress.done, left: garbage.length + batch.length, err: tbLastStoreError }); return; }
+                    tbGcProgress.done += batch.length;
+                }
+                if (total > TB_GC_BATCH) diag.log('gc-done', { deleted: tbGcProgress.done });
+            })().catch((e) => { console.warn('table gc failed:', e); }).finally(() => {
+                tbGcRunning = null; tbGcProgress = null;
+                if (tbGcAgain) { tbGcAgain = false; tbScheduleGc(); }
             });
+            return tbGcRunning;
         }
 
         // ---- Items -------------------------------------------------------
@@ -5183,9 +5256,15 @@
             try { if (navigator.storage && navigator.storage.persisted) i.persisted = await navigator.storage.persisted(); } catch (_) {}
             try { const c = await historyCounts(); i.hImages = c.image; i.hVideos = c.video; } catch (_) {}
             try {
-                const b = await tbEnqueue(() => tbTx('readonly', (st, box) => { const rq = st.getAllKeys(); rq.onsuccess = () => { box.value = rq.result; }; }));
-                if (b && Array.isArray(b.value)) i.versions = b.value.filter(k => typeof k === 'string' && (k.startsWith(TB_UNDO_V_PREFIX) || k.startsWith(TB_BLOB_PREFIX))).length;
+                const keys = await tbListKeys();
+                if (keys) {
+                    const isVer = k => typeof k === 'string' && (k.startsWith(TB_UNDO_V_PREFIX) || k.startsWith(TB_BLOB_PREFIX));
+                    i.versions = keys.filter(isVer).length;
+                    i.unused = tbGarbage(keys).filter(isVer).length;
+                }
             } catch (_) {}
+            i.gc = tbGcProgress ? { ...tbGcProgress } : null;
+            i.storeError = tbLastStoreError;
             try { if ('caches' in window) i.swResults = (await (await caches.open(RESULT_CACHE_NAME)).keys()).length; } catch (_) {}
             return i;
         }
@@ -5195,8 +5274,10 @@
                 `Storage used: ${fmtBytes(i.usage)} of ${fmtBytes(i.quota)}${pct}`,
                 `Persistent storage: ${i.persisted == null ? 'unknown' : i.persisted ? 'yes' : 'no'}`,
                 `History: ${i.hImages ?? '?'} images, ${i.hVideos ?? '?'} videos`,
-                `Table: ${i.table} prints, ${i.versions ?? '?'} stored picture versions, undo ${i.undo} / redo ${i.redo}`,
-                `Leftover results (service worker): ${i.swResults ?? '?'}`
+                `Table: ${i.table} prints, ${i.versions ?? '?'} stored picture versions (${i.unused ?? '?'} unused), undo ${i.undo} / redo ${i.redo}`,
+                `Cleanup: ${i.gc ? `running, ${i.gc.done} of ${i.gc.total} deleted` : (i.unused ? 'waiting' : 'nothing to do')}`,
+                `Leftover results (service worker): ${i.swResults ?? '?'}`,
+                ...(i.storeError ? [`Last storage error: ${i.storeError}`] : [])
             ];
         }
         function diagTrailText(trail) {
@@ -5251,8 +5332,12 @@
             tbRedoStack.length = 0;
             tbUndoUi();
             await tbSaveUndoNow();
-            await tbGc();
-            diagRender();
+            tbGc();
+            setTimeout(diagRender, 1500);
+        });
+        document.getElementById('diagGcBtn').addEventListener('click', () => {
+            tbGc();
+            setTimeout(diagRender, 1500);
         });
         document.getElementById('diagCacheBtn').addEventListener('click', async (e) => {
             if (activeGenerations > 0) { tbToast('Wait until the running generations are done'); return; }

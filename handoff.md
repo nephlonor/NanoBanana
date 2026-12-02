@@ -24,6 +24,12 @@ App crasht (iOS-PWA wird beendet) bei "Clear Table" und beim Öffnen gewisser Ma
 - "Clear Table" fragt per In-App-Dialog statt `confirm()`.
 - Classic: fertige Ergebnis-Slots und Modal-Bild werden beim Wechsel zur Table bzw. beim Schliessen freigegeben.
 
+## b58 (Bericht vom Gerät: 2680 gespeicherte Versionen bei 1 Bild, 11,3 GB, Absturz nach Clear Table, danach store-fail)
+- Ursache: Altlasten früherer Builds; `tbGc()` wollte alle in EINER Transaktion löschen. Das blockierte die Queue (nichts ging mehr) und riss die Seite beim Clear Table mit.
+- `tbGc()` löscht jetzt je 8 Keys pro Transaktion, jede Portion einzeln in der Queue mit Pause, nur bei sichtbarer App, nie zweimal parallel. Fortschritt in Diagnostics, Button "Clean up now".
+- `tbTx` mit 30-s-Zeitlimit; Speicherfehler werden mit Namen protokolliert (`idb-error`, `store-fail` mit `err`), auch `idb-blocked`.
+
 # Offen
+- Nutzer: App offen lassen, bis Diagnostics "Cleanup: nothing to do" zeigt; dann neuen Bericht schicken.
 - Nutzer soll nach dem nächsten Absturz Settings › Diagnostics › "Copy report" schicken. Der Bericht zeigt Speicherbelegung und die letzten Aktionen vor dem Absturz.
 - Möglicher nächster Schritt je nach Bericht: Bilder als Blob statt Base64-String speichern; History-Limit (100 Bilder, bei 4K + Inpaint mehrere GB) verkleinern.
