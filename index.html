@@ -384,6 +384,26 @@
                 </div>
             </div>
         </details>
+
+        <details id="diagDetails" class="mt-4 bg-input rounded-xl border border-gray-700">
+            <summary class="px-4 py-3 cursor-pointer text-sm font-semibold select-none flex justify-between items-center">
+                <span>Diagnostics</span>
+                <span id="diagBadge" class="text-[10px] text-amber-400 font-normal"></span>
+            </summary>
+            <div class="px-4 pb-4 pt-1 text-[11px] text-gray-300">
+                <div id="diagStorage" class="leading-relaxed mb-3"></div>
+                <div class="flex flex-wrap gap-2 mb-4">
+                    <button id="diagUndoBtn" class="px-3 py-2 bg-secondary rounded-lg text-[11px] font-bold active:scale-95 transition">Clear undo history</button>
+                    <button id="diagCacheBtn" class="px-3 py-2 bg-secondary rounded-lg text-[11px] font-bold active:scale-95 transition">Recover &amp; clear leftover results</button>
+                </div>
+                <div class="text-gray-400 font-semibold mb-1">Unexpected ends (last 5)</div>
+                <pre id="diagCrashes" class="whitespace-pre-wrap break-words text-[10px] text-gray-400 rounded-lg p-2 mb-3 overflow-auto" style="max-height:16rem;background:rgba(0,0,0,0.3)"></pre>
+                <div class="flex gap-2">
+                    <button id="diagCopyBtn" class="flex-1 py-2 bg-accent rounded-lg text-[11px] font-bold active:scale-95 transition">Copy report</button>
+                    <button id="diagClearBtn" class="flex-1 py-2 bg-secondary rounded-lg text-[11px] font-bold active:scale-95 transition">Clear log</button>
+                </div>
+            </div>
+        </details>
     </div>
 
     <div id="creditsEditModal" class="modal" onclick="if(event.target===this)closeEditCredits()">
@@ -492,6 +512,14 @@
         </div>
     </div>
 
+    <div id="tbConfirmModal" class="tb-modal">
+        <div class="tb-panel" style="max-width:340px">
+            <p id="tbConfirmText" class="text-sm font-bold mb-4"></p>
+            <button id="tbConfirmOk" class="w-full py-3 bg-accent rounded-xl text-sm font-bold mb-2">OK</button>
+            <button id="tbConfirmCancel" class="w-full py-2 text-xs text-gray-400">Cancel</button>
+        </div>
+    </div>
+
     <div id="tbToast"></div>
 
     <div id="tbCmp">
@@ -516,6 +544,55 @@
         <video id="modalVid" class="max-w-[95%] max-h-[90vh] shadow-2xl rounded-lg hidden" controls playsinline></video>
     </div>
 
+    <script>
+        // ---- Diagnostics ------------------------------------------------
+        // iOS ends the page without a trace when it runs out of memory. A
+        // short trail of recent actions is kept in localStorage (written at
+        // once, so it survives the kill). A session that was still on
+        // screen when it ended is reported on the next start, together with
+        // the trail that led up to it (Settings › Diagnostics).
+        const diag = (() => {
+            const TRAIL_KEY = 'nb_diag_trail', SESSION_KEY = 'nb_diag_session', CRASHES_KEY = 'nb_diag_crashes';
+            const read = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k)); return v == null ? d : v; } catch (_) { return d; } };
+            const write = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (_) {} };
+            let trail = read(TRAIL_KEY, []);
+            if (!Array.isArray(trail)) trail = [];
+            const prev = read(SESSION_KEY, null);
+            let crash = null;
+            if (prev && prev.state === 'visible') {
+                crash = { at: prev.last || prev.start, start: prev.start, build: prev.build || '?', trail: trail.slice(-30) };
+                const list = read(CRASHES_KEY, []);
+                write(CRASHES_KEY, (Array.isArray(list) ? list : []).concat([crash]).slice(-5));
+            }
+            const session = { start: Date.now(), last: Date.now(), build: null, state: document.visibilityState === 'hidden' ? 'hidden' : 'visible' };
+            const saveSession = () => { session.last = Date.now(); write(SESSION_KEY, session); };
+            function log(ev, d) {
+                const e = { t: Date.now(), ev };
+                if (d !== undefined) e.d = d;
+                trail.push(e);
+                if (trail.length > 80) trail = trail.slice(-80);
+                write(TRAIL_KEY, trail);
+                saveSession();
+            }
+            const setState = (st, ev) => { session.state = st; log(ev || st); };
+            document.addEventListener('visibilitychange', () => setState(document.visibilityState === 'hidden' ? 'hidden' : 'visible'));
+            window.addEventListener('pagehide', () => setState('closed', 'pagehide'));
+            window.addEventListener('pageshow', (e) => { if (e.persisted) setState('visible', 'pageshow'); });
+            window.addEventListener('error', (e) => log('error', String(e.message || e).slice(0, 200) + (e.lineno ? ' @' + e.lineno : '')));
+            window.addEventListener('unhandledrejection', (e) => log('rejection', String((e.reason && e.reason.message) || e.reason).slice(0, 200)));
+            // Heartbeat: dates the end of a session that is killed while idle.
+            setInterval(() => { if (session.state === 'visible') saveSession(); }, 15000);
+            log('start', { prevCrash: !!crash });
+            return {
+                log, crash, session, saveSession,
+                trail: () => trail.slice(),
+                crashes: () => { const l = read(CRASHES_KEY, []); return Array.isArray(l) ? l : []; },
+                clear: () => { write(CRASHES_KEY, []); trail = []; write(TRAIL_KEY, trail); }
+            };
+        })();
+        // Megabytes of a string (data: URLs are one byte per character).
+        function diagMb(str) { return str ? +(str.length / 1048576).toFixed(1) : 0; }
+    </script>
     <script>
         const MODELS = {
             // Stable IDs — the -preview aliases were retired on 2026-07-17.
@@ -1498,12 +1575,21 @@
                 imagePart = await attemptGenerate('FLASH', parts, meta('FLASH'), genOpts);
                 usedModel = 'FLASH';
             }
-            const rawUrl = `data:${imagePart.inlineData.mimeType || 'image/png'};base64,${imagePart.inlineData.data}`;
+            let rawUrl = `data:${imagePart.inlineData.mimeType || 'image/png'};base64,${imagePart.inlineData.data}`;
 
             let composited;
             try {
                 slot.setStatus('Compositing…');
-                composited = await compositeInpaint(rawUrl, snap);
+                const rawImg = await loadImageEl(rawUrl);
+                const [baseImg, maskImg] = await Promise.all([loadImageEl(snap.base), loadImageEl(snap.mask)]);
+                composited = compositeToDataUrl(rawImg, baseImg, maskImg, snap.w, snap.h, snap.feather);
+                // The result is composited at editor size (<= 2048 px), so a
+                // 4K raw output is only ever used scaled down: store it that
+                // size (for re-blending and "Show raw") instead of at 4K.
+                if (Math.max(rawImg.naturalWidth, rawImg.naturalHeight) > 2048) {
+                    const small = thumbFromImage(rawImg, 2048, 'image/png');
+                    if (small) rawUrl = small;
+                }
             } catch (e) {
                 console.warn('Composite failed, showing raw output:', e);
                 composited = rawUrl;
@@ -1660,6 +1746,8 @@
             delete vid.dataset.blobUrl;
             vid.removeAttribute('src');
             vid.load();
+            // Don't keep the full picture attached to the hidden modal.
+            document.getElementById('modalImg').removeAttribute('src');
             modal.style.display = 'none';
         }
 
@@ -1925,33 +2013,34 @@
             } catch (e) { console.warn('history update failed:', e); }
         }
 
-        // Downscale an image data URL to a small JPEG thumbnail (~320px).
+        // Small JPEG of an already decoded image. Grid cells are ~half the
+        // screen wide; at 2-3x DPR that is ~700px, so thumbnails go up to
+        // 768px so they aren't pixelated on retina phones.
+        function thumbFromImage(img, max = 768, type = 'image/jpeg', quality = 0.85) {
+            try {
+                const scale = Math.min(1, max / Math.max(img.naturalWidth || img.width, img.naturalHeight || img.height));
+                const cw = Math.max(1, Math.round((img.naturalWidth || img.width) * scale));
+                const ch = Math.max(1, Math.round((img.naturalHeight || img.height) * scale));
+                const c = document.createElement('canvas');
+                c.width = cw; c.height = ch;
+                const ctx = c.getContext('2d');
+                ctx.imageSmoothingEnabled = true;
+                ctx.imageSmoothingQuality = 'high';
+                ctx.drawImage(img, 0, 0, cw, ch);
+                const url = c.toDataURL(type, quality);
+                releaseCanvas(c);
+                return url;
+            } catch (_) { return null; }
+        }
         function makeImageThumb(dataUrl) {
-            return new Promise((resolve) => {
-                const img = new Image();
-                img.onload = () => {
-                    try {
-                        // Grid cells are ~half the screen wide; at 2-3x DPR that
-                        // is ~700px, so render thumbnails up to 768px so they
-                        // aren't pixelated on retina phones.
-                        const MAX = 768;
-                        const scale = Math.min(1, MAX / Math.max(img.width, img.height));
-                        const cw = Math.max(1, Math.round(img.width * scale));
-                        const ch = Math.max(1, Math.round(img.height * scale));
-                        const c = document.createElement('canvas');
-                        c.width = cw; c.height = ch;
-                        const ctx = c.getContext('2d');
-                        ctx.imageSmoothingEnabled = true;
-                        ctx.imageSmoothingQuality = 'high';
-                        ctx.drawImage(img, 0, 0, cw, ch);
-                        const url = c.toDataURL('image/jpeg', 0.85);
-                        releaseCanvas(c);
-                        resolve(url);
-                    } catch (_) { resolve(null); }
-                };
-                img.onerror = () => resolve(null);
-                img.src = dataUrl;
-            });
+            return loadImageEl(dataUrl).then(img => thumbFromImage(img)).catch(() => null);
+        }
+        // Size and thumbnail from ONE decode. A 4K picture decodes to 64 MB;
+        // decoding it once for the size and again for each thumbnail is
+        // what made a finished generation or a photo import spike.
+        async function imageInfo(dataUrl) {
+            const img = await loadImageEl(dataUrl);
+            return { w: img.naturalWidth, h: img.naturalHeight, thumb: thumbFromImage(img) };
         }
 
         async function clearHistory() {
@@ -2147,18 +2236,20 @@
             if (missingThumbs.length) backfillThumbs(missingThumbs);
         }
 
+        async function historyCounts() {
+            const db = await openHistoryDb();
+            try {
+                await historyEnsureMeta(db);
+                const tx = db.transaction(HMETA_STORE, 'readonly');
+                const ms = tx.objectStore(HMETA_STORE);
+                const all = ms.count(), vids = ms.index('type').count('video');
+                await idbDone(tx);
+                return { image: all.result - vids.result, video: vids.result };
+            } finally { db.close(); }
+        }
         async function updateHistoryCount() {
             try {
-                const db = await openHistoryDb();
-                let counts;
-                try {
-                    await historyEnsureMeta(db);
-                    const tx = db.transaction(HMETA_STORE, 'readonly');
-                    const ms = tx.objectStore(HMETA_STORE);
-                    const all = ms.count(), vids = ms.index('type').count('video');
-                    await idbDone(tx);
-                    counts = { image: all.result - vids.result, video: vids.result };
-                } finally { db.close(); }
+                const counts = await historyCounts();
                 const el = document.getElementById('historyCount');
                 if (!counts.image && !counts.video) el.textContent = '';
                 else if (!counts.video) el.textContent = `${counts.image} / ${HISTORY_MAX_IMAGE}`;
@@ -2168,7 +2259,7 @@
         }
 
         document.getElementById('historyDetails').addEventListener('toggle', (e) => {
-            if (e.target.open) renderHistory();
+            if (e.target.open) { diag.log('history-open'); renderHistory(); }
         });
         document.getElementById('historyClearBtn').addEventListener('click', async (e) => {
             e.preventDefault();
@@ -2536,7 +2627,9 @@
         // adds a result slot on top of the output stack, and runs independently.
 
         let activeGenerations = 0;
-        const APP_BUILD = 'b56';
+        const APP_BUILD = 'b57';
+        diag.session.build = APP_BUILD;
+        diag.saveSession();
         function updateGlobalStatus() {
             const s = document.getElementById('statusMsg');
             s.style.color = '#a0a0a0';
@@ -3346,6 +3439,7 @@
             }
             pruneCompletedSlots();
             const opts = snapshotOptions();
+            diag.log('classic-generate', { mode: currentMode, refs: opts.uploads ? opts.uploads.length : 0 });
             const slot = createSlot();
             runGeneration(slot, prompt, opts);
         }
@@ -3368,7 +3462,7 @@
         const TB_LONGPRESS_MS = 480;
         const TB_DRAG_SLOP = 8;
         const TB_SMALL = 0.3;
-        const TB_MOVE_IDS = ['creditPanel', 'keyDetails', 'imageControls', 'statusMsg', 'historyDetails'];
+        const TB_MOVE_IDS = ['creditPanel', 'keyDetails', 'imageControls', 'statusMsg', 'historyDetails', 'diagDetails'];
 
         const TB_SCALE_PROP = !!(window.CSS && CSS.supports && CSS.supports('scale', '1'));
         let tbView = 'CLASSIC';
@@ -3386,12 +3480,28 @@
         function tbRand(a, b) { return a + Math.random() * (b - a); }
         function tbMime(url) { return (url.match(/^data:([^;,]+)/) || [])[1] || 'image/png'; }
 
-        function tbToast(msg) {
+        function tbToast(msg, ms) {
             const t = document.getElementById('tbToast');
             t.textContent = msg;
             t.classList.add('show');
             clearTimeout(tbToast._t);
-            tbToast._t = setTimeout(() => t.classList.remove('show'), 1800);
+            tbToast._t = setTimeout(() => t.classList.remove('show'), ms || 1800);
+        }
+
+        // In-page replacement for confirm(): the native dialog blocks the
+        // page and is one more thing iOS has to put up on a loaded page.
+        function tbConfirm(text, okLabel) {
+            return new Promise((resolve) => {
+                const m = document.getElementById('tbConfirmModal');
+                const ok = document.getElementById('tbConfirmOk'), cancel = document.getElementById('tbConfirmCancel');
+                document.getElementById('tbConfirmText').textContent = text;
+                ok.textContent = okLabel || 'OK';
+                const done = (v) => { m.classList.remove('open'); ok.onclick = cancel.onclick = m.onclick = null; resolve(v); };
+                ok.onclick = () => done(true);
+                cancel.onclick = () => done(false);
+                m.onclick = (e) => { if (e.target === m) done(false); };
+                m.classList.add('open');
+            });
         }
 
         // ---- Persistence -------------------------------------------------
@@ -3484,7 +3594,8 @@
             tbWrite([[v, content], [TB_THUMB_PREFIX + v, { thumb: th.thumb, mthumb: th.mthumb || null }]]).then((ok) => {
                 if (ok) { if (item._c === content) item._c = null; return; }
                 // Kept in memory so it still works this session.
-                if (!tbWriteWarned) { tbWriteWarned = true; tbToast('Storage full — the table may not survive a reload'); }
+                diag.log('store-fail', { mb: diagMb(content.url) });
+                if (!tbWriteWarned) { tbWriteWarned = true; tbToast('Storage full — the table may not survive a reload', 4000); }
             });
         }
 
@@ -3579,6 +3690,7 @@
             tbSaveMeta();
             tbRender();
             tbScheduleGc();
+            diag.log('table-loaded', { n: tbItems.length, undo: tbUndoStack.length, trouble: tbStoreTrouble });
         }
 
         // Versions nothing points at any more (removed prints, undo steps
@@ -3627,7 +3739,7 @@
         async function tbAddImage(url, w, h, extra) {
             const ex = extra || {};
             const content = { url, mask: ex.mask || null, gen: ex.gen || null };
-            const th = await tbThumbsFor(content);
+            const th = await tbThumbsFor(content, ex.thumb);
             const item = tbPlace({ id: ex.id ?? tbNewId(), w: w || 1, h: h || 1, kind: ex.kind || 'normal', historyId: ex.historyId ?? null });
             tbCheckpoint();
             tbAssign(item, content, th);
@@ -3730,6 +3842,7 @@
             tbUndoBusy = true;
             try {
                 const snap = tbUndoStack.pop();
+                diag.log('undo', { n: snap.length });
                 tbRedoStack.push(tbSnapshot());
                 await tbRestore(snap);
             } finally { tbUndoBusy = false; tbUndoUi(); }
@@ -3739,6 +3852,7 @@
             tbUndoBusy = true;
             try {
                 const snap = tbRedoStack.pop();
+                diag.log('redo', { n: snap.length });
                 tbUndoStack.push(tbSnapshot());
                 await tbRestore(snap);
             } finally { tbUndoBusy = false; tbUndoUi(); }
@@ -3895,6 +4009,7 @@
             const pair = tbComparePair();
             if (!pair) return;
             const [older, newer] = pair;
+            diag.log('compare');
             const tok = ++tbCmpToken;
             const oldEl = document.getElementById('tbCmpOld'), newEl = document.getElementById('tbCmpNew');
             oldEl.src = older.thumb; newEl.src = newer.thumb;
@@ -4136,9 +4251,10 @@
 
         // Only the layout changes: the pictures stay stored for undo and
         // are deleted once no undo step refers to them any more.
-        function tbClearTable() {
+        async function tbClearTable() {
             if (!tbItems.length) return;
-            if (!confirm('Clear the whole table? (History is kept.)')) return;
+            if (!(await tbConfirm('Clear the whole table? (History is kept, undo brings it back.)', 'Clear table'))) return;
+            diag.log('clear', { n: tbItems.length });
             if (tbG) tbGestureEnd();
             tbCheckpoint();
             tbItems = [];
@@ -4150,31 +4266,43 @@
         window.addEventListener('resize', () => { if (tbView === 'TABLE') tbRender(); });
 
         // ---- Import ------------------------------------------------------
-        document.getElementById('tbFile').addEventListener('change', (e) => {
-            const files = Array.from(e.target.files || []);
-            e.target.value = '';
-            files.forEach((file) => {
-                if (!(file.type || '').startsWith('image/')) return;
+        function readFileAsDataUrl(file) {
+            return new Promise((resolve, reject) => {
                 const reader = new FileReader();
-                reader.onload = async (ev) => {
-                    const url = ev.target.result;
+                reader.onload = () => resolve(reader.result);
+                reader.onerror = () => reject(reader.error || new Error('read failed'));
+                reader.readAsDataURL(file);
+            });
+        }
+        // One photo at a time, decoded once: a batch used to be read and
+        // decoded all at the same moment (several hundred MB for ten photos).
+        let tbImportQueue = Promise.resolve();
+        document.getElementById('tbFile').addEventListener('change', (e) => {
+            const files = Array.from(e.target.files || []).filter(f => (f.type || '').startsWith('image/'));
+            e.target.value = '';
+            if (!files.length) return;
+            diag.log('import', { n: files.length, mb: +(files.reduce((t, f) => t + f.size, 0) / 1048576).toFixed(1) });
+            files.forEach((file) => {
+                tbImportQueue = tbImportQueue.then(async () => {
                     try {
-                        const img = await loadImageEl(url);
-                        const item = await tbAddImage(url, img.naturalWidth, img.naturalHeight);
+                        const url = await readFileAsDataUrl(file);
+                        const info = await imageInfo(url);
+                        const item = await tbAddImage(url, info.w, info.h, { thumb: info.thumb });
                         // Freshly imported photos are selected right away.
                         if (!tbSel.includes(item.id)) tbToggleSelect(item);
                     } catch (_) { tbToast('Could not read ' + file.name); }
-                };
-                reader.readAsDataURL(file);
+                });
             });
         });
 
         async function tbAddFromHistory(id, btn) {
             const rec = await getHistoryItem(id);
             if (!rec || !rec.dataUrl) return;
+            diag.log('from-history', { mb: diagMb(rec.dataUrl) + diagMb(rec.inpaint && rec.inpaint.raw) });
             let w = 1, h = 1;
             try { const im = await loadImageEl(rec.dataUrl); w = im.naturalWidth; h = im.naturalHeight; } catch (_) {}
-            const extra = { historyId: rec.id };
+            // History already has the same 768 px thumbnail.
+            const extra = { historyId: rec.id, thumb: rec.thumb || null };
             if (rec.inpaint && rec.inpaint.raw) {
                 extra.kind = 'genmask';
                 extra.gen = { ...rec.inpaint };
@@ -4243,6 +4371,7 @@
             const c = await tbContent(item);
             if (tok !== tbVToken) return;
             if (!c) { tbToast('Could not open image'); return; }
+            diag.log('viewer', { mb: diagMb(c.url) });
             const mime = tbMime(c.url);
             const ext = (mime.split('/')[1] || 'png').replace('jpeg', 'jpg').replace(/\+.*/, '');
             const name = `nanobanana-${Date.now()}.${ext}`;
@@ -4349,6 +4478,7 @@
             const c = await tbContent(item);
             if (!tbFind(item.id)) return;
             if (!c) { tbToast('Could not open image'); return; }
+            diag.log('mask-open', { kind: item.kind, mb: +(diagMb(c.url) + diagMb(c.gen && c.gen.raw) + diagMb(c.gen && c.gen.base) + diagMb(c.mask && c.mask.base)).toFixed(1) });
             if (item.kind === 'masked' && c.mask) {
                 tbOpenMask({ mode: 'edit', itemId: item.id, content: c }, c.mask.base, c.mask.mask, c.mask.feather);
             } else if (item.kind === 'genmask' && c.gen && c.gen.raw) {
@@ -4414,6 +4544,7 @@
             const scale = Math.min(1, 2048 / Math.max(img.naturalWidth, img.naturalHeight));
             const w = Math.max(1, Math.round(img.naturalWidth * scale));
             const h = Math.max(1, Math.round(img.naturalHeight * scale));
+            diag.log('mask-editor', { mode: session.mode, src: img.naturalWidth + 'x' + img.naturalHeight, w, h });
             tbBaseC.width = tbMaskC.width = w;
             tbBaseC.height = tbMaskC.height = h;
             tbBaseC.getContext('2d').drawImage(img, 0, 0, w, h);
@@ -4544,6 +4675,7 @@
             const s = tbMaskSession;
             if (!s || s.finishing) return;
             if (tbMaskEmpty()) { tbToast('Paint the area to change first'); return; }
+            diag.log('mask-finish', { mode: s.mode });
             const mask = { base: s.base, mask: tbMaskC.toDataURL('image/png'), feather: parseInt(document.getElementById('tbFeather').value, 10) || 0, w: s.w, h: s.h };
             if (s.mode === 'regen' && s.onDone) {
                 // Classic result slot: blend, hand the result back, done.
@@ -4697,6 +4829,7 @@
             }
             const item = tbPlace({ id: tbNewId(), thumb: null, w: Math.round(1000 * ar), h: 1000, kind: 'normal', pending: true, status: 'Generating…' });
             item._job = job;
+            diag.log('generate', { refs: job.refs.length, masked: !!job.masked, model: job.imageModel, res: job.res });
             tbItems.push(item);
             tbRender();
             tbRun(item);
@@ -4722,7 +4855,11 @@
                 charged = chargeCredit(priceForImage(opts.imageModel, opts.res));
                 const out = opts.mode === 'INPAINT' ? await generateInpaint(prompt, opts, slot) : await generateImage(prompt, opts, slot);
                 adjustCredit((out.cost || charged) - charged);
-                const histRec = { type: 'image', dataUrl: out.dataUrl, prompt: out.type === 'inpaint' ? `[inpaint] ${prompt}` : prompt, model: out.model, res: out.res, ratio: out.ratio, timestamp: Date.now() };
+                diag.log('result', { mb: diagMb(out.dataUrl), rawMb: diagMb(out.rawUrl) });
+                // One decode gives the size and the thumbnail for both the
+                // table and History.
+                const info = await imageInfo(out.dataUrl).catch(() => null);
+                const histRec = { type: 'image', dataUrl: out.dataUrl, thumb: (info && info.thumb) || undefined, prompt: out.type === 'inpaint' ? `[inpaint] ${prompt}` : prompt, model: out.model, res: out.res, ratio: out.ratio, timestamp: Date.now() };
                 if (out.type === 'inpaint') {
                     histRec.inpaint = { raw: out.rawUrl, base: opts.inpaint.base, mask: opts.inpaint.mask, feather: opts.inpaint.feather, w: opts.inpaint.w, h: opts.inpaint.h };
                 }
@@ -4731,10 +4868,9 @@
                 // The card may have been trashed while generating — the result
                 // still lands in History.
                 if (tbFind(item.id)) {
-                    let w = item.w, h = item.h;
-                    try { const im = await loadImageEl(out.dataUrl); w = im.naturalWidth; h = im.naturalHeight; } catch (_) {}
+                    const w = info ? info.w : item.w, h = info ? info.h : item.h;
                     const content = { url: out.dataUrl, mask: null, gen: out.type === 'inpaint' ? { ...histRec.inpaint } : null };
-                    const th = await tbThumbsFor(content);
+                    const th = await tbThumbsFor(content, info && info.thumb);
                     const historyId = await histP;
                     if (tbFind(item.id)) {
                         item.w = w; item.h = h;
@@ -4752,6 +4888,7 @@
                 if (navigator.vibrate) navigator.vibrate(120);
             } catch (err) {
                 console.error('Table generation failed:', err);
+                diag.log('gen-error', String((err && err.message) || err).slice(0, 120));
                 refundCredit(charged);
                 item.pending = false;
                 item.error = `Error: ${(err && err.message) || err}`.slice(0, 160);
@@ -4874,6 +5011,9 @@
                 uploadedImages = vids;
                 renderPreviews();
             }
+            // Finished Classic results are in History; their full-size
+            // images shouldn't stay in the (hidden) page.
+            pruneCompletedSlots();
             inpaintLoadSeq++;
             inpaintBaseUrl = null;
             inpaintSrcUrl = null;
@@ -4891,6 +5031,7 @@
             tbSwitching = true;
             try {
                 if (!first) await draftReady;
+                diag.log('view', v);
                 if (v === 'TABLE') {
                     if (!first) { await tbFromClassic(); tbReleaseClassic(); }
                     tbPromptEl.value = document.getElementById('prompt').value;
@@ -5025,11 +5166,128 @@
         document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') tbFlush(); });
         window.addEventListener('pagehide', tbFlush);
 
+        // ---- Diagnostics panel -------------------------------------------
+        function fmtBytes(n) {
+            if (n == null || !isFinite(n)) return '?';
+            const u = ['B', 'KB', 'MB', 'GB', 'TB'];
+            let i = 0;
+            while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+            return n.toFixed(i ? 1 : 0) + ' ' + u[i];
+        }
+        function fmtStamp(t) {
+            return new Date(t).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+        }
+        async function diagStorageInfo() {
+            const i = { table: tbItems.length, undo: tbUndoStack.length, redo: tbRedoStack.length };
+            try { if (navigator.storage && navigator.storage.estimate) { const e = await navigator.storage.estimate(); i.usage = e.usage; i.quota = e.quota; } } catch (_) {}
+            try { if (navigator.storage && navigator.storage.persisted) i.persisted = await navigator.storage.persisted(); } catch (_) {}
+            try { const c = await historyCounts(); i.hImages = c.image; i.hVideos = c.video; } catch (_) {}
+            try {
+                const b = await tbEnqueue(() => tbTx('readonly', (st, box) => { const rq = st.getAllKeys(); rq.onsuccess = () => { box.value = rq.result; }; }));
+                if (b && Array.isArray(b.value)) i.versions = b.value.filter(k => typeof k === 'string' && (k.startsWith(TB_UNDO_V_PREFIX) || k.startsWith(TB_BLOB_PREFIX))).length;
+            } catch (_) {}
+            try { if ('caches' in window) i.swResults = (await (await caches.open(RESULT_CACHE_NAME)).keys()).length; } catch (_) {}
+            return i;
+        }
+        function diagStorageLines(i) {
+            const pct = (i.usage != null && i.quota) ? ` (${(i.usage / i.quota * 100).toFixed(1)} %)` : '';
+            return [
+                `Storage used: ${fmtBytes(i.usage)} of ${fmtBytes(i.quota)}${pct}`,
+                `Persistent storage: ${i.persisted == null ? 'unknown' : i.persisted ? 'yes' : 'no'}`,
+                `History: ${i.hImages ?? '?'} images, ${i.hVideos ?? '?'} videos`,
+                `Table: ${i.table} prints, ${i.versions ?? '?'} stored picture versions, undo ${i.undo} / redo ${i.redo}`,
+                `Leftover results (service worker): ${i.swResults ?? '?'}`
+            ];
+        }
+        function diagTrailText(trail) {
+            return trail.map(e => `  ${new Date(e.t).toLocaleTimeString()} ${e.ev}${e.d !== undefined ? ' ' + JSON.stringify(e.d) : ''}`).join('\n');
+        }
+        function diagCrashText() {
+            return diag.crashes().slice().reverse()
+                .map(c => `${fmtStamp(c.at)} · build ${c.build} · ran ${Math.round((c.at - c.start) / 1000)} s\n${diagTrailText(c.trail || [])}`)
+                .join('\n\n');
+        }
+        function diagBadge() {
+            const n = diag.crashes().length;
+            document.getElementById('diagBadge').textContent = n ? `${n} unexpected end${n > 1 ? 's' : ''}` : '';
+        }
+        async function diagRender() {
+            const el = document.getElementById('diagStorage');
+            el.textContent = 'Checking…';
+            const lines = diagStorageLines(await diagStorageInfo());
+            el.innerHTML = '';
+            lines.forEach((l) => { const d = document.createElement('div'); d.textContent = l; el.appendChild(d); });
+            document.getElementById('diagCrashes').textContent = diagCrashText() || 'None recorded.';
+            diagBadge();
+        }
+        document.getElementById('diagDetails').addEventListener('toggle', (e) => { if (e.target.open) diagRender(); });
+        document.getElementById('diagCopyBtn').addEventListener('click', async (e) => {
+            const btn = e.currentTarget;
+            const text = [
+                `NanoBanana ${APP_BUILD} · ${new Date().toISOString()}`,
+                navigator.userAgent,
+                ...diagStorageLines(await diagStorageInfo()),
+                '', 'Unexpected ends:', diagCrashText() || 'none',
+                '', 'This session:', diagTrailText(diag.trail().slice(-30))
+            ].join('\n');
+            let ok = false;
+            try { await navigator.clipboard.writeText(text); ok = true; } catch (_) {
+                const ta = document.createElement('textarea');
+                ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+                document.body.appendChild(ta); ta.select();
+                try { ok = document.execCommand('copy'); } catch (__) {}
+                ta.remove();
+            }
+            const t = btn.textContent;
+            btn.textContent = ok ? '✓ Copied' : 'Copy failed';
+            setTimeout(() => { btn.textContent = t; }, 1400);
+        });
+        document.getElementById('diagClearBtn').addEventListener('click', () => { diag.clear(); diagRender(); });
+        document.getElementById('diagUndoBtn').addEventListener('click', async () => {
+            if (!(tbUndoStack.length + tbRedoStack.length)) { tbToast('Undo history is already empty'); return; }
+            if (!(await tbConfirm('Clear the undo history? Pictures that are only kept for undo are deleted.', 'Clear undo history'))) return;
+            diag.log('clear-undo', { undo: tbUndoStack.length, redo: tbRedoStack.length });
+            tbUndoStack.length = 0;
+            tbRedoStack.length = 0;
+            tbUndoUi();
+            await tbSaveUndoNow();
+            await tbGc();
+            diagRender();
+        });
+        document.getElementById('diagCacheBtn').addEventListener('click', async (e) => {
+            if (activeGenerations > 0) { tbToast('Wait until the running generations are done'); return; }
+            const btn = e.currentTarget, t = btn.textContent;
+            btn.textContent = 'Working…';
+            let n = 0;
+            // Results that never arrived go to History first, then the
+            // cache itself goes.
+            try { n = await syncFromServiceWorker(); } catch (_) {}
+            try { if ('caches' in window) await caches.delete(RESULT_CACHE_NAME); } catch (_) {}
+            diag.log('clear-sw-cache', { recovered: n });
+            btn.textContent = n ? `Recovered ${n} into History` : 'Done';
+            setTimeout(() => { btn.textContent = t; }, 2000);
+            diagRender();
+        });
+
+        // Ask the browser not to evict the stored table and History under
+        // storage pressure (granted or refused silently).
+        (async () => {
+            try {
+                if (!navigator.storage || !navigator.storage.persist) return;
+                const was = await navigator.storage.persisted();
+                const now = was || await navigator.storage.persist();
+                const e = navigator.storage.estimate ? await navigator.storage.estimate() : {};
+                diag.log('storage', { persisted: now, usedMb: e.usage != null ? Math.round(e.usage / 1048576) : null, quotaMb: e.quota != null ? Math.round(e.quota / 1048576) : null });
+            } catch (_) {}
+        })();
+        diagBadge();
+
         // ---- Boot --------------------------------------------------------
         (async () => {
             // Always start in Table view, regardless of the last-used view.
             await setView('TABLE', { initial: true });
             await tbLoad();
+            if (diag.crash) tbToast('The app closed unexpectedly last time — details under Settings › Diagnostics', 5000);
             if (tbView === 'TABLE') {
                 // The prompt draft may have been restored after we switched.
                 await draftReady;
