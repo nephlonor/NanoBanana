@@ -5,6 +5,13 @@ PUSH: ja
 # Ziel
 1. Nano Banana 2.1 statt des alten Flash-Modells, als Standard; PRO bleibt die zweite Wahl.
 2. 2K/4K-Auswahl wirkt: gespeicherte Bilder hatten immer nur 1K.
+3. Prompt-Bibliothek mit kleiner Vorschau des zuletzt erzeugten Bilds.
+
+# Erledigt (b60)
+- Prompt-Bibliothek: Lesezeichen-Knopf links vom Table-Prompt, "Prompt library" unter dem Classic-Prompt. Dialog `#plModal`: "Save current prompt", Liste nach letzter Nutzung, Antippen setzt den Prompt (Table und Classic bleiben synchron), ✕ entfernt nach Rückfrage.
+- Speicher: localStorage `nb_prompt_lib`, je Eintrag Text + 120-px-JPEG (quadratisch beschnitten, ~1–4 KB).
+- Vorschau: neuestes Bild mit genau diesem Prompt (diese Sitzung, sonst aus der History); ohne Treffer das neueste Bild überhaupt. Jedes neue Bild in der History (`addToHistory` → `plNoteResult`) aktualisiert die Vorschau eines gespeicherten Prompts mit gleichem Text; "[inpaint] " wird dabei ignoriert.
+- In Playwright geprüft: Speichern, Vorschau, Neuladen, Übernehmen, Löschen, Classic-Knopf.
 
 # Erledigt (b59)
 - Ursache 1K: Gemini 3 Pro Image und Nano Banana 2.1 schicken vor dem fertigen Bild bis zu zwei Entwurfsbilder (`thought: true`, 1K). `attemptGenerate` und `extractMediaFromResult` nahmen das ERSTE Bild der Antwort, also den Entwurf. Neu: `pickFinalImagePart()` nimmt das letzte Bild ohne `thought`. Die Anfrage selbst (`imageConfig.imageSize`) war korrekt.
