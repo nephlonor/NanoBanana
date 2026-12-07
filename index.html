@@ -209,6 +209,16 @@
             opacity: 0; transition: opacity .2s;
         }
         #tbToast.show { opacity: 1; }
+        /* Prompt library */
+        #plModal .tb-panel { max-width: 520px; display: flex; flex-direction: column; max-height: calc(100vh - 24px); max-height: calc(100dvh - 24px); }
+        #plList { overflow-y: auto; touch-action: pan-y; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; margin: 0 -4px; padding: 0 4px; }
+        .pl-row { display: flex; align-items: center; gap: 10px; padding: 8px; border-radius: 12px; background: #2a2d2c; margin-bottom: 6px; cursor: pointer; }
+        .pl-row:active { background: #343837; }
+        .pl-thumb { width: 44px; height: 44px; flex: none; border-radius: 8px; object-fit: cover; background: #3a3d3c; }
+        .pl-text { flex: 1; min-width: 0; font-size: 13px; line-height: 1.3; color: #e5e5e5; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; word-break: break-word; user-select: none; -webkit-user-select: none; }
+        .pl-del { flex: none; width: 32px; height: 32px; border-radius: 50%; color: #9ca3af; font-size: 14px; }
+        .pl-del:active { background: #b91c1c; color: #fff; }
+        #plEmpty { font-size: 12px; color: #9ca3af; text-align: center; padding: 18px 8px; }
     </style>
 </head>
 <body class="p-4 flex flex-col items-center">
@@ -362,7 +372,13 @@
         <p id="previewHint" class="text-[10px] text-gray-500 mb-4 hidden">Tap preview to enlarge • Tap X to remove</p>
 
         <textarea id="prompt" rows="3" placeholder="Describe changes or new image..."
-            class="w-full bg-input p-4 rounded-xl border-none focus:ring-2 focus:ring-teal-400 mb-4 resize-none"></textarea>
+            class="w-full bg-input p-4 rounded-xl border-none focus:ring-2 focus:ring-teal-400 mb-2 resize-none"></textarea>
+        <div class="w-full flex justify-end mb-4">
+            <button onclick="plOpen()" class="px-3 py-1 rounded-full text-xs font-bold bg-gray-700 flex items-center gap-1">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
+                Prompt library
+            </button>
+        </div>
 
         <button id="genBtn" onclick="handleGenerate()" class="w-full py-4 bg-accent rounded-xl font-bold shadow-lg active:scale-95 transition mb-6">
             GENERATE
@@ -461,6 +477,9 @@
             </button>
             <input type="file" id="tbFile" multiple accept="image/*" class="hidden">
             <div class="tb-bar">
+                <button id="tbLib" class="tb-icon" title="Prompt library" onclick="plOpen()">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
+                </button>
                 <textarea id="tbPrompt" rows="1" placeholder="Describe the image or the edit…"></textarea>
                 <button id="tbGen" class="bg-accent" onclick="tbGenerate()">Generate</button>
             </div>
@@ -518,6 +537,18 @@
             <p id="tbConfirmText" class="text-sm font-bold mb-4"></p>
             <button id="tbConfirmOk" class="w-full py-3 bg-accent rounded-xl text-sm font-bold mb-2">OK</button>
             <button id="tbConfirmCancel" class="w-full py-2 text-xs text-gray-400">Cancel</button>
+        </div>
+    </div>
+
+    <div id="plModal" class="tb-modal">
+        <div class="tb-panel">
+            <div class="flex justify-between items-center mb-3">
+                <span class="text-base font-bold">Prompt library</span>
+                <button class="tb-icon" onclick="plClose()" title="Close">✕</button>
+            </div>
+            <button id="plSave" onclick="plSaveCurrent()" class="w-full py-3 bg-accent rounded-xl text-sm font-bold mb-1">Save current prompt</button>
+            <p class="text-[10px] text-gray-500 text-center mb-3">Preview: newest image made with that prompt · tap a prompt to use it</p>
+            <div id="plList"></div>
         </div>
     </div>
 
@@ -1977,6 +2008,7 @@
             } catch (e) {
                 console.warn('history write failed:', e);
             }
+            if (record.type === 'image' && record.thumb && typeof plNoteResult === 'function') plNoteResult(record.prompt, record.thumb);
             return newId;
         }
 
@@ -2674,7 +2706,7 @@
         // adds a result slot on top of the output stack, and runs independently.
 
         let activeGenerations = 0;
-        const APP_BUILD = 'b59';
+        const APP_BUILD = 'b60';
         diag.session.build = APP_BUILD;
         diag.saveSession();
         function updateGlobalStatus() {
@@ -3563,6 +3595,175 @@
                 m.onclick = (e) => { if (e.target === m) done(false); };
                 m.classList.add('open');
             });
+        }
+
+        // ---- Prompt library -------------------------------------------------
+        // Saved prompts with a tiny preview of the newest image made with
+        // them. Kept in localStorage: an entry is the text plus a ~120 px
+        // JPEG (a few KB), so the list never touches the big image stores.
+        const PL_KEY = 'nb_prompt_lib';
+        const PL_THUMB = 120;
+        let plLast = null;  // { prompt, thumb } of the newest image this session
+
+        function plLoad() {
+            try { const l = JSON.parse(localStorage.getItem(PL_KEY) || '[]'); return Array.isArray(l) ? l : []; }
+            catch (_) { return []; }
+        }
+        function plStore(list) {
+            try { localStorage.setItem(PL_KEY, JSON.stringify(list)); return true; }
+            catch (e) {
+                console.warn('prompt library save failed:', e);
+                tbToast('Could not save the prompt library (storage full?)', 3000);
+                return false;
+            }
+        }
+        // History stores inpaint prompts as "[inpaint] …".
+        function plClean(p) { return String(p || '').replace(/^\[inpaint\]\s*/, '').trim(); }
+        function plCurrentPrompt() {
+            return (tbView === 'TABLE' ? tbPromptEl.value : document.getElementById('prompt').value).trim();
+        }
+
+        // Square, centre-cropped tiny JPEG from a (thumbnail) data URL.
+        async function plTinyThumb(url) {
+            if (!url) return null;
+            try {
+                const img = await loadImageEl(url);
+                const w = img.naturalWidth, h = img.naturalHeight, side = Math.min(w, h);
+                const c = document.createElement('canvas');
+                c.width = c.height = PL_THUMB;
+                const ctx = c.getContext('2d');
+                ctx.imageSmoothingEnabled = true;
+                ctx.imageSmoothingQuality = 'high';
+                ctx.drawImage(img, (w - side) / 2, (h - side) / 2, side, side, 0, 0, PL_THUMB, PL_THUMB);
+                const out = c.toDataURL('image/jpeg', 0.72);
+                releaseCanvas(c);
+                return out;
+            } catch (_) { return null; }
+        }
+
+        // Called for every image that reaches History (Classic, Table,
+        // recovered): remembers it and refreshes the preview of a saved
+        // prompt with the same text.
+        async function plNoteResult(prompt, thumb) {
+            const text = plClean(prompt);
+            plLast = { prompt: text, thumb };
+            if (!text) return;
+            const list = plLoad();
+            const e = list.find(x => x.text === text);
+            if (!e) return;
+            const tiny = await plTinyThumb(thumb);
+            const fresh = plLoad();
+            const f = fresh.find(x => x.text === text);
+            if (!f) return;
+            if (tiny) f.thumb = tiny;
+            f.used = Date.now();
+            plStore(fresh);
+            if (document.getElementById('plModal').classList.contains('open')) plRender();
+        }
+
+        // Newest image for a prompt: this session's last result, else
+        // History (survives a reload); with no match, the newest image.
+        async function plPreviewFor(text) {
+            if (plLast && plLast.prompt === text) return plLast.thumb;
+            const meta = (await getHistoryMeta()).filter(m => m.type !== 'video' && m.thumb);
+            const hit = meta.find(m => plClean(m.prompt) === text);
+            if (hit) return hit.thumb;
+            if (plLast) return plLast.thumb;
+            return meta.length ? meta[0].thumb : null;
+        }
+
+        async function plSaveCurrent() {
+            const text = plCurrentPrompt();
+            if (!text) { tbToast('Type a prompt first'); return; }
+            const btn = document.getElementById('plSave');
+            btn.disabled = true;
+            try {
+                const tiny = await plTinyThumb(await plPreviewFor(text));
+                const list = plLoad();
+                const old = list.find(x => x.text === text);
+                if (old) {
+                    if (tiny) old.thumb = tiny;
+                    old.used = Date.now();
+                } else {
+                    list.push({ id: Date.now() + '-' + Math.random().toString(36).slice(2, 7), text, thumb: tiny, saved: Date.now(), used: Date.now() });
+                }
+                if (plStore(list)) tbToast(old ? 'Already saved — preview updated' : 'Prompt saved');
+                diag.log('prompt-save', { n: list.length });
+            } finally {
+                btn.disabled = false;
+                plRender();
+            }
+        }
+
+        function plUse(id) {
+            const list = plLoad();
+            const e = list.find(x => x.id === id);
+            if (!e) return;
+            const el = tbView === 'TABLE' ? tbPromptEl : document.getElementById('prompt');
+            el.value = e.text;
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+            e.used = Date.now();
+            plStore(list);
+            plClose();
+            if (tbView === 'TABLE') tbAutoGrow();
+        }
+
+        async function plDelete(id) {
+            const list = plLoad();
+            const e = list.find(x => x.id === id);
+            if (!e) return;
+            const short = e.text.length > 60 ? e.text.slice(0, 60) + '…' : e.text;
+            // Same layer as the confirm dialog, so step aside while it asks.
+            plClose();
+            const ok = await tbConfirm(`Remove "${short}" from the library?`, 'Remove');
+            if (ok) plStore(plLoad().filter(x => x.id !== id));
+            plOpen();
+        }
+
+        function plRender() {
+            const box = document.getElementById('plList');
+            const list = plLoad().sort((a, b) => (b.used || 0) - (a.used || 0));
+            box.textContent = '';
+            if (!list.length) {
+                const p = document.createElement('div');
+                p.id = 'plEmpty';
+                p.textContent = 'No saved prompts yet. Type one and tap "Save current prompt".';
+                box.appendChild(p);
+                return;
+            }
+            for (const e of list) {
+                const row = document.createElement('div');
+                row.className = 'pl-row';
+                row.onclick = () => plUse(e.id);
+                let th;
+                if (e.thumb) { th = document.createElement('img'); th.src = e.thumb; th.alt = ''; }
+                else th = document.createElement('div');
+                th.className = 'pl-thumb';
+                const t = document.createElement('div');
+                t.className = 'pl-text';
+                t.textContent = e.text;
+                const del = document.createElement('button');
+                del.className = 'pl-del';
+                del.title = 'Remove';
+                del.textContent = '✕';
+                del.onclick = (ev) => { ev.stopPropagation(); plDelete(e.id); };
+                row.append(th, t, del);
+                box.appendChild(row);
+            }
+        }
+
+        function plOpen() {
+            if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+            plRender();
+            const m = document.getElementById('plModal');
+            m.classList.add('open');
+            m.onclick = (ev) => { if (ev.target === m) plClose(); };
+        }
+        function plClose() {
+            const m = document.getElementById('plModal');
+            m.classList.remove('open');
+            m.onclick = null;
+            document.getElementById('plList').textContent = '';
         }
 
         // ---- Persistence -------------------------------------------------
