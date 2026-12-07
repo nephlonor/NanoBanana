@@ -290,8 +290,8 @@
 
         <div id="imageControls" class="flex justify-between items-center gap-4 mb-6 flex-wrap">
             <div class="flex bg-gray-700 p-1 rounded-full">
-                <button onclick="setModel('PRO')" id="btnPRO" class="px-4 py-1 rounded-full text-xs font-bold active-res">PRO</button>
-                <button onclick="setModel('FLASH')" id="btnFLASH" class="px-4 py-1 rounded-full text-xs font-bold">FLASH</button>
+                <button onclick="setModel('FLASH')" id="btnFLASH" class="px-4 py-1 rounded-full text-xs font-bold active-res">2.1</button>
+                <button onclick="setModel('PRO')" id="btnPRO" class="px-4 py-1 rounded-full text-xs font-bold">PRO</button>
             </div>
             <div class="flex items-center gap-4">
                 <div class="flex bg-gray-700 p-1 rounded-full">
@@ -598,8 +598,19 @@
         const MODELS = {
             // Stable IDs — the -preview aliases were retired on 2026-07-17.
             PRO:   "gemini-3-pro-image",
-            FLASH: "gemini-3.1-flash-image"
+            // Nano Banana 2.1 (stable 2026-10-06), the default. The key stays
+            // FLASH so drafts, pricing and old history records keep working.
+            FLASH: "gemini-nano-banana-2.1"
         };
+        // Used for the rest of the session if a project/region doesn't serve
+        // the ID above (Vertex answers 404 "was not found or your project
+        // does not have access").
+        const MODEL_FALLBACK_IDS = { FLASH: "gemini-3.1-flash-image" };
+        const modelFallbackActive = {};
+        function modelLabel(key) {
+            if (key === 'FLASH') return modelFallbackActive.FLASH ? 'NB 2' : 'NB 2.1';
+            return key;
+        }
         const VIDEO_MODELS = {
             QUALITY: "veo-3.1-generate-preview",
             FAST:    "veo-3.1-fast-generate-preview"
@@ -664,7 +675,7 @@
 
         let uploadedImages = [];
         let currentRes = "2K";
-        let currentModel = "PRO";
+        let currentModel = "FLASH";
         let currentMode = "IMAGE";
         let currentVideoModel = "OMNI11";
         let audioCtx = null;
@@ -927,7 +938,7 @@
         // CHF prices = official Google USD price x 0.807 (the rate Google
         // applied to the free trial: USD 300 -> CHF 242).
         //   PRO (gemini-3-pro-image):   2K $0.134, 4K $0.24  (img output $120/M tok)
-        //   FLASH (gemini-3.1-flash):   2K ~$0.067, 4K ~$0.12 (img output $60/M tok)
+        //   FLASH (Nano Banana 2.1):    2K ~$0.067, 4K ~$0.12 (Nano Banana 2 rates; 2.1 not re-checked)
         //   Veo 3.1 standard: $0.40/s   Veo 3.1 fast: $0.15/s
         //   Omni Flash (old preview): flat ~0.85 CHF per generation (observed).
         //   Omni 1.1 Flash: per output second — 360p $0.03, 720p $0.10,
@@ -1564,14 +1575,14 @@
             const genOpts = { res: opts.res, ratio: findClosestRatio(snap.w / snap.h).value };
             const meta = (model) => ({ type: 'image', prompt: `[inpaint] ${prompt}`, model, res: genOpts.res, ratio: genOpts.ratio, timestamp: Date.now() });
 
-            const primary = opts.imageModel || 'PRO';
+            const primary = opts.imageModel || 'FLASH';
             let imagePart, usedModel = primary;
             try {
                 imagePart = await attemptGenerate(primary, parts, meta(primary), genOpts);
             } catch (firstErr) {
                 console.error(`Inpaint ${primary} failed:`, firstErr);
                 if (primary === 'FLASH') throw firstErr;
-                slot.setStatus(`${primary} failed — retrying FLASH…`);
+                slot.setStatus(`${modelLabel(primary)} failed — retrying ${modelLabel('FLASH')}…`);
                 await sleep(RETRY_DELAY_MS);
                 imagePart = await attemptGenerate('FLASH', parts, meta('FLASH'), genOpts);
                 usedModel = 'FLASH';
@@ -1596,7 +1607,7 @@
                 composited = rawUrl;
             }
 
-            return { type: 'inpaint', dataUrl: composited, rawUrl, model: `${usedModel} (inpaint)`, res: genOpts.res, ratio: genOpts.ratio, cost: priceForImage(usedModel, opts.res) };
+            return { type: 'inpaint', dataUrl: composited, rawUrl, model: `${modelLabel(usedModel)} (inpaint)`, res: genOpts.res, ratio: genOpts.ratio, cost: priceForImage(usedModel, opts.res) };
         }
 
         // Overwrite a history record's image + thumbnail (used by re-blend so
@@ -2366,7 +2377,7 @@
             const vid = findVideoInObject(data);
             if (vid && vid.base64) return { type: 'video', dataUrl: `data:${vid.mime};base64,${vid.base64}` };
             const parts = data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts;
-            const imgPart = parts && parts.find((p) => p.inlineData && p.inlineData.data);
+            const imgPart = pickFinalImagePart(parts);
             if (imgPart) return { type: 'image', dataUrl: `data:${imgPart.inlineData.mimeType || 'image/png'};base64,${imgPart.inlineData.data}` };
             return null;
         }
@@ -2476,10 +2487,44 @@
             return data;
         }
 
+        function isModelUnavailable(err) {
+            return /was not found|does not have access|NOT_FOUND|HTTP 404/i.test(String((err && err.message) || err));
+        }
         async function callApi(modelKey, body, meta) {
-            const modelId = MODELS[modelKey];
+            const fallbackId = MODEL_FALLBACK_IDS[modelKey];
+            const onFallback = !!(fallbackId && modelFallbackActive[modelKey]);
+            const modelId = onFallback ? fallbackId : MODELS[modelKey];
             const { url, headers } = await vertexAuth(vertexEndpoint(modelId, 'generateContent'));
-            return swPost(url, headers, body, meta);
+            try {
+                return await swPost(url, headers, body, meta);
+            } catch (e) {
+                if (!fallbackId || onFallback || !isModelUnavailable(e)) throw e;
+                console.warn(`${modelId} not available here, using ${fallbackId}:`, e);
+                diag.log('model-fallback', { from: modelId, to: fallbackId });
+                modelFallbackActive[modelKey] = true;
+                const r = await vertexAuth(vertexEndpoint(fallbackId, 'generateContent'));
+                return swPost(r.url, r.headers, body, meta);
+            }
+        }
+
+        // Gemini 3 Pro Image and Nano Banana 2.1 think in pictures: a response
+        // can carry up to two draft images (thought: true, 1K) ahead of the
+        // final one at the requested size. Taking the first image part saved
+        // the 1K draft whatever 2K/4K was asked for. Take the last non-thought
+        // image; a draft only if nothing else came back.
+        function pickFinalImagePart(parts) {
+            if (!Array.isArray(parts)) return null;
+            const imgs = parts.filter(p => p && p.inlineData && p.inlineData.data);
+            const finals = imgs.filter(p => !p.thought);
+            const pool = finals.length ? finals : imgs;
+            return pool.length ? pool[pool.length - 1] : null;
+        }
+
+        // Long edge the picker asks for; a result well under it is reported.
+        const RES_EDGE = { '2K': 2048, '4K': 4096 };
+        function isSmallerThanAsked(w, h, res) {
+            const want = RES_EDGE[res];
+            return !!(want && w && h && Math.max(w, h) < want * 0.9);
         }
 
         async function attemptGenerate(modelKey, parts, meta, opts) {
@@ -2489,7 +2534,7 @@
             const responseParts = data.candidates[0].content && data.candidates[0].content.parts;
             if (!responseParts || responseParts.length === 0) throw new Error("Empty response content");
 
-            const imagePart = responseParts.find(p => p.inlineData && p.inlineData.data);
+            const imagePart = pickFinalImagePart(responseParts);
             if (!imagePart) {
                 const textPart = responseParts.find(p => p.text);
                 throw new Error(textPart ? `No image returned. Model said: ${textPart.text.slice(0, 120)}` : "No image in response");
@@ -2629,7 +2674,7 @@
         // adds a result slot on top of the output stack, and runs independently.
 
         let activeGenerations = 0;
-        const APP_BUILD = 'b58';
+        const APP_BUILD = 'b59';
         diag.session.build = APP_BUILD;
         diag.saveSession();
         function updateGlobalStatus() {
@@ -2669,9 +2714,21 @@
             return {
                 el: slot,
                 setStatus(t) { statusEl.textContent = t; },
-                setImage(url) {
+                setImage(url, res) {
                     spin.remove(); media.innerHTML = '';
                     const img = document.createElement('img');
+                    // Show what the model actually delivered (no extra decode:
+                    // the slot loads the image anyway).
+                    img.addEventListener('load', () => {
+                        const w = img.naturalWidth, h = img.naturalHeight;
+                        if (!w) return;
+                        const short = isSmallerThanAsked(w, h, res);
+                        const tag = document.createElement('div');
+                        tag.className = 'absolute bottom-1 right-2 text-[10px] px-1.5 rounded bg-black/60 pointer-events-none ' + (short ? 'text-amber-400' : 'text-gray-400');
+                        tag.textContent = `${w} × ${h}` + (short ? ` · smaller than ${res}` : '');
+                        box.appendChild(tag);
+                        if (short) diag.log('size-short', { w, h, res });
+                    }, { once: true });
                     img.src = url; img.className = 'w-full h-full object-contain';
                     img.style.cursor = 'zoom-in';
                     img.addEventListener('click', () => enlarge(url, 'image'));
@@ -2824,7 +2881,7 @@
         }
 
         async function generateImage(prompt, opts, slot) {
-            slot.setStatus(`Crafting with ${opts.imageModel}… (safe to background)`);
+            slot.setStatus(`Crafting with ${modelLabel(opts.imageModel)}… (safe to background)`);
             const parts = opts.uploads.map(u => ({ inlineData: { mimeType: u.mime, data: u.data } }));
             parts.push({ text: prompt });
             const imgMeta = (model) => ({ type: 'image', prompt, model, res: opts.res, ratio: opts.ratio, timestamp: Date.now() });
@@ -2833,14 +2890,14 @@
                 imagePart = await attemptGenerate(opts.imageModel, parts, imgMeta(opts.imageModel), opts);
             } catch (firstErr) {
                 console.error(`First attempt (${opts.imageModel}) failed:`, firstErr);
-                slot.setStatus(`${opts.imageModel} failed — retrying FLASH…`);
+                slot.setStatus(`${modelLabel(opts.imageModel)} failed — retrying ${modelLabel('FLASH')}…`);
                 await sleep(RETRY_DELAY_MS);
                 imagePart = await attemptGenerate('FLASH', parts, imgMeta('FLASH'), opts);
                 usedModel = 'FLASH';
             }
             const b64 = imagePart.inlineData.data;
             const mime = imagePart.inlineData.mimeType || 'image/png';
-            return { type: 'image', dataUrl: `data:${mime};base64,${b64}`, model: usedModel, res: opts.res, ratio: opts.ratio, cost: priceForImage(usedModel, opts.res) };
+            return { type: 'image', dataUrl: `data:${mime};base64,${b64}`, model: modelLabel(usedModel), res: opts.res, ratio: opts.ratio, cost: priceForImage(usedModel, opts.res) };
         }
 
         // Auth routes for the Interactions API. Jobs store the route so a
@@ -3260,7 +3317,7 @@
                 const histCtx = {};
                 if (out.type === 'video') slot.setVideo(out.dataUrl);
                 else if (out.type === 'inpaint') slot.setInpaint(out.dataUrl, out.rawUrl, opts.inpaint, histCtx);
-                else slot.setImage(out.dataUrl);
+                else slot.setImage(out.dataUrl, out.res);
                 const histRec = { type: out.type === 'video' ? 'video' : 'image', dataUrl: out.dataUrl, prompt: out.type === 'inpaint' ? `[inpaint] ${prompt}` : prompt, model: out.model, res: out.res, ratio: out.ratio, timestamp: Date.now() };
                 if (out.type === 'inpaint') {
                     // Keep the tuning inputs so the mask/feather can be
@@ -3341,6 +3398,8 @@
                 prompt: promptVal,
                 mode: currentMode,
                 imageModel: currentModel,
+                // Drafts without it predate 2.1 as default; their PRO is ignored.
+                modelDefaultV: 2,
                 res: currentRes,
                 ratio: ratioSelect.value,
                 videoModel: currentVideoModel,
@@ -3371,7 +3430,7 @@
             draftRestoring = true;
             try {
                 if (d) {
-                    if (d.imageModel && MODELS[d.imageModel]) setModel(d.imageModel);
+                    if (d.modelDefaultV === 2 && d.imageModel && MODELS[d.imageModel]) setModel(d.imageModel);
                     if (d.res === '2K' || d.res === '4K') setRes(d.res);
                     if (d.ratio) ratioSelect.value = d.ratio;
                     setVideoModel(d.videoModel || 'OMNI11');
@@ -4932,6 +4991,10 @@
                 // One decode gives the size and the thumbnail for both the
                 // table and History.
                 const info = await imageInfo(out.dataUrl).catch(() => null);
+                if (info && out.type !== 'inpaint' && isSmallerThanAsked(info.w, info.h, out.res)) {
+                    diag.log('size-short', { w: info.w, h: info.h, res: out.res });
+                    tbToast(`Model returned ${info.w} × ${info.h} — smaller than ${out.res}`, 4000);
+                }
                 const histRec = { type: 'image', dataUrl: out.dataUrl, thumb: (info && info.thumb) || undefined, prompt: out.type === 'inpaint' ? `[inpaint] ${prompt}` : prompt, model: out.model, res: out.res, ratio: out.ratio, timestamp: Date.now() };
                 if (out.type === 'inpaint') {
                     histRec.inpaint = { raw: out.rawUrl, base: opts.inpaint.base, mask: opts.inpaint.mask, feather: opts.inpaint.feather, w: opts.inpaint.w, h: opts.inpaint.h };
