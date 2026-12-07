@@ -1266,6 +1266,9 @@
         let inpaintBaseUrl = null;       // scaled original as JPEG data URL
         let inpaintSrcUrl = null;        // source URL last loaded into the editor
         let inpaintW = 0, inpaintH = 0;
+        // Full-resolution base for the final blend: the source itself, or a
+        // 4096² copy of a bigger photo (see inpaintFullFrom).
+        let inpaintFullUrl = null, inpaintFullW = 0, inpaintFullH = 0;
         let brushMode = 'brush';
         const maskUndoStack = [];
         let painting = false;
@@ -1386,6 +1389,43 @@
             });
         }
 
+        // ---- Full-resolution inpaint ---------------------------------------
+        // Painting and the API request stay at editor size (long edge <=
+        // 2048). The final blend runs at the source's own resolution, capped
+        // by the picker: about 2K or 4K pixels by area, so 16:9 and 21:9 keep
+        // their full width. 4096² is also iOS Safari's largest canvas.
+        const INPAINT_FULL_MAX = 4096 * 4096;
+        const INPAINT_OUT_AREA = { '2K': Math.round(2048 * 2048 * 1.02), '4K': INPAINT_FULL_MAX };
+        // {url, w, h, copy} of the full base: the source as it is, or (only
+        // for sources above 4096² px) a scaled JPEG copy.
+        function inpaintFullFrom(img, srcUrl) {
+            const sw = img.naturalWidth || img.width, sh = img.naturalHeight || img.height;
+            if (sw * sh <= INPAINT_FULL_MAX) return { url: srcUrl, w: sw, h: sh, copy: false };
+            const k = Math.sqrt(INPAINT_FULL_MAX / (sw * sh));
+            const w = Math.max(1, Math.floor(sw * k)), h = Math.max(1, Math.floor(sh * k));
+            const c = document.createElement('canvas');
+            c.width = w; c.height = h;
+            const ctx = c.getContext('2d');
+            ctx.imageSmoothingEnabled = true;
+            ctx.imageSmoothingQuality = 'high';
+            ctx.drawImage(img, 0, 0, w, h);
+            const url = c.toDataURL('image/jpeg', 0.92);
+            releaseCanvas(c);
+            return { url, w, h, copy: true };
+        }
+        // {full, fw, fh} for a request at `res`, or {} when the result would
+        // not be meaningfully bigger than the editor size (w × h).
+        function inpaintOutFields(fullUrl, sw, sh, w, h, res) {
+            if (!fullUrl || !sw || !sh || !w || !h) return {};
+            const cap = INPAINT_OUT_AREA[res] || INPAINT_OUT_AREA['2K'];
+            const k = Math.min(1, Math.sqrt(cap / (sw * sh)));
+            const fw = Math.max(1, Math.floor(sw * k)), fh = Math.max(1, Math.floor(sh * k));
+            if (fw * fh <= w * h * 1.05) return {};
+            return { full: fullUrl, fw, fh };
+        }
+        function inpaintFullPart(g) { return inpaintIsBig(g) ? { full: g.full, fw: g.fw, fh: g.fh } : {}; }
+        function inpaintIsBig(g) { return !!(g && g.full && g.fw && g.fh && g.fw * g.fh > g.w * g.h); }
+
         // Load an image (from file upload or a result) as the inpaint base:
         // downscale to long edge <= 2048, size both canvases, cache the JPEG.
         // A sequence token makes the LAST requested load win, so a slow decode
@@ -1405,6 +1445,8 @@
             maskUndoStack.length = 0;
             inpaintBaseUrl = baseCanvas.toDataURL('image/jpeg', 0.92);
             inpaintSrcUrl = src;
+            const full = inpaintFullFrom(img, src);
+            inpaintFullUrl = full.url; inpaintFullW = full.w; inpaintFullH = full.h;
             document.getElementById('inpaintStage').classList.remove('hidden');
             document.getElementById('inpaintTools').classList.remove('hidden');
             scheduleDraftSave();
@@ -1509,23 +1551,23 @@
             return url;
         }
 
-        // Build a feathered alpha mask. The slider value is scaled by image
-        // size (canvas px are ~6x denser than screen px on a 2048px image), and
-        // a downscale->upscale smoothing fallback covers browsers where
-        // ctx.filter blur is unsupported/ignored (iOS Safari < 18).
-        function featheredMaskCanvas(maskImg, w, h, featherSetting, sc) {
-            const out = sizedCanvas(sc, 'feather', w, h);
-            const ctx = out.getContext('2d');
-            const blurPx = Math.min(200, (featherSetting || 0) * Math.max(w, h) / 512);
+        // Draw a feathered alpha mask into ctx (w × h). The slider value is
+        // scaled by image size (canvas px are ~6x denser than screen px on a
+        // 2048px image), and so is the cap, so a 4K blend is as soft as the
+        // editor-size preview. A downscale->upscale smoothing fallback covers
+        // browsers where ctx.filter blur is unsupported/ignored (iOS Safari < 18).
+        function drawFeatheredMask(ctx, maskImg, w, h, featherSetting, sc) {
+            const edge = Math.max(w, h);
+            const blurPx = Math.min(200 * Math.max(1, edge / 2048), (featherSetting || 0) * edge / 512);
             if (blurPx <= 0.5) {
                 ctx.drawImage(maskImg, 0, 0, w, h);
-                return out;
+                return;
             }
             if (typeof ctx.filter === 'string') {
                 ctx.filter = `blur(${blurPx}px)`;
                 ctx.drawImage(maskImg, 0, 0, w, h);
                 ctx.filter = 'none';
-                return out;
+                return;
             }
             // Fallback: shrink then re-enlarge with smoothing ~= gaussian blur.
             const k = Math.max(2, blurPx / 2);
@@ -1538,19 +1580,24 @@
             ctx.imageSmoothingEnabled = true;
             ctx.imageSmoothingQuality = 'high';
             ctx.drawImage(small, 0, 0, w, h);
-            return out;
         }
 
         // final = edited x featheredMask + original x (1 - featheredMask)
+        // At full size when the snapshot carries a full-resolution base
+        // (inpaintIsBig); snap.mask may be a data URL or a canvas.
         async function compositeInpaint(rawUrl, snap) {
+            const big = inpaintIsBig(snap);
             const [rawImg, baseImg, maskImg] = await Promise.all([
-                loadImageEl(rawUrl), loadImageEl(snap.base), loadImageEl(snap.mask)
+                loadImageEl(rawUrl), loadImageEl(big ? snap.full : snap.base),
+                typeof snap.mask === 'string' ? loadImageEl(snap.mask) : snap.mask
             ]);
-            return compositeToDataUrl(rawImg, baseImg, maskImg, snap.w, snap.h, snap.feather);
+            return compositeToDataUrl(rawImg, baseImg, maskImg, big ? snap.fw : snap.w, big ? snap.fh : snap.h, snap.feather);
         }
+        // Above ~2K the blend is saved as JPEG (q 0.95): a 4K PNG of a photo
+        // is 30–50 MB, several times what the phone handles comfortably.
         function compositeToDataUrl(rawImg, baseImg, maskImg, w, h, featherSetting, scratch) {
             const out = compositeInpaintCanvas(rawImg, baseImg, maskImg, w, h, featherSetting, null, scratch);
-            const url = out.toDataURL('image/png');
+            const url = w * h > INPAINT_OUT_AREA['2K'] ? out.toDataURL('image/jpeg', 0.95) : out.toDataURL('image/png');
             releaseCanvas(out);
             return url;
         }
@@ -1560,25 +1607,27 @@
         // preview on every stroke without re-decoding anything. `scratch`
         // keeps the work canvases for the next call; without it they are
         // released before returning.
+        // All in the one output canvas: feathered mask, then the edit kept
+        // only where the mask is (source-in), then the original slid in
+        // underneath (destination-over). Same result as blending a masked
+        // copy over the original, without two extra full-size canvases
+        // (64 MB each at 4K).
         function compositeInpaintCanvas(rawImg, baseImg, maskImg, w, h, featherSetting, out, scratch) {
             const sc = scratch || {};
-            const feathered = featheredMaskCanvas(maskImg, w, h, featherSetting, sc);
-
-            const clipped = sizedCanvas(sc, 'clipped', w, h);
-            const cctx = clipped.getContext('2d');
-            cctx.drawImage(rawImg, 0, 0, w, h);
-            cctx.globalCompositeOperation = 'destination-in';
-            cctx.drawImage(feathered, 0, 0);
-            cctx.globalCompositeOperation = 'source-over';
-
             if (!out) {
                 out = document.createElement('canvas');
                 out.width = w; out.height = h;
             }
             const octx = out.getContext('2d');
+            octx.setTransform(1, 0, 0, 1, 0, 0);
+            octx.globalCompositeOperation = 'source-over';
             octx.clearRect(0, 0, w, h);
+            drawFeatheredMask(octx, maskImg, w, h, featherSetting, sc);
+            octx.globalCompositeOperation = 'source-in';
+            octx.drawImage(rawImg, 0, 0, w, h);
+            octx.globalCompositeOperation = 'destination-over';
             octx.drawImage(baseImg, 0, 0, w, h);
-            octx.drawImage(clipped, 0, 0);
+            octx.globalCompositeOperation = 'source-over';
             if (!scratch) releaseScratch(sc);
             return out;
         }
@@ -1622,15 +1671,18 @@
 
             let composited;
             try {
-                slot.setStatus('Compositing…');
+                const big = inpaintIsBig(snap);
+                const outW = big ? snap.fw : snap.w, outH = big ? snap.fh : snap.h;
+                slot.setStatus(`Compositing ${outW} × ${outH}…`);
+                diag.log('inpaint-blend', { w: outW, h: outH, full: big });
                 const rawImg = await loadImageEl(rawUrl);
-                const [baseImg, maskImg] = await Promise.all([loadImageEl(snap.base), loadImageEl(snap.mask)]);
-                composited = compositeToDataUrl(rawImg, baseImg, maskImg, snap.w, snap.h, snap.feather);
-                // The result is composited at editor size (<= 2048 px), so a
-                // 4K raw output is only ever used scaled down: store it that
-                // size (for re-blending and "Show raw") instead of at 4K.
-                if (Math.max(rawImg.naturalWidth, rawImg.naturalHeight) > 2048) {
-                    const small = thumbFromImage(rawImg, 2048, 'image/png');
+                const [baseImg, maskImg] = await Promise.all([loadImageEl(big ? snap.full : snap.base), loadImageEl(snap.mask)]);
+                composited = compositeToDataUrl(rawImg, baseImg, maskImg, outW, outH, snap.feather);
+                // The raw output is only ever used at the blend size: store
+                // it that size (for re-blending and "Show raw") at most.
+                const lim = Math.max(outW, outH);
+                if (Math.max(rawImg.naturalWidth, rawImg.naturalHeight) > lim * 1.1) {
+                    const small = thumbFromImage(rawImg, lim, 'image/png');
                     if (small) rawUrl = small;
                 }
             } catch (e) {
@@ -1671,7 +1723,7 @@
             if (!rec || !rec.inpaint || !rec.inpaint.raw) { alert('This entry has no stored tuning data.'); return; }
             if (typeof tbView !== 'undefined' && tbView === 'TABLE') await setView('CLASSIC');
             const t = rec.inpaint;
-            const snap = { base: t.base, marked: null, mask: t.mask, feather: t.feather || 0, w: t.w, h: t.h };
+            const snap = { base: t.base, marked: null, mask: t.mask, feather: t.feather || 0, w: t.w, h: t.h, ...inpaintFullPart(t) };
             const slot = createSlot();
             slot.setInpaint(rec.dataUrl, t.raw, snap, { historyId: rec.id, openEditor: true });
             document.getElementById('historyDetails').open = false;
@@ -2706,7 +2758,7 @@
         // adds a result slot on top of the output stack, and runs independently.
 
         let activeGenerations = 0;
-        const APP_BUILD = 'b60';
+        const APP_BUILD = 'b61';
         diag.session.build = APP_BUILD;
         diag.saveSession();
         function updateGlobalStatus() {
@@ -2819,12 +2871,12 @@
                     const dl = document.createElement('a');
                     dl.textContent = 'Download ↓';
                     dl.className = 'flex-1 py-2 bg-secondary rounded-lg text-xs font-bold text-center active:scale-95 transition';
-                    dl.href = currentClean;
-                    dl.download = `inpaint-${Date.now()}.png`;
+                    const setDl = (u) => { dl.href = u; dl.download = `inpaint-${Date.now()}.${/^data:image\/jpeg/.test(u) ? 'jpg' : 'png'}`; };
+                    setDl(currentClean);
                     tog.addEventListener('click', () => {
                         showingRaw = !showingRaw;
                         img.src = showingRaw ? rawUrl : currentClean;
-                        dl.href = img.src;
+                        setDl(img.src);
                         tog.textContent = showingRaw ? 'Show clean' : 'Show raw';
                     });
                     row1.append(tog, dl);
@@ -2840,7 +2892,7 @@
                         if (!snap || !rawUrl) return;
                         // Popup mask editor with live preview of the blend.
                         // Free — re-composites the SAME raw output, no API call.
-                        const gen = { raw: rawUrl, base: snap.base, w: snap.w, h: snap.h };
+                        const gen = { raw: rawUrl, base: snap.base, w: snap.w, h: snap.h, ...inpaintFullPart(snap) };
                         tbOpenMask({
                             mode: 'regen', gen,
                             onDone: (url, mask, feather) => {
@@ -2848,7 +2900,7 @@
                                 currentClean = url;
                                 showingRaw = false;
                                 img.src = url;
-                                dl.href = url;
+                                setDl(url);
                                 tog.textContent = 'Show raw';
                                 if (ctx && ctx.historyId != null) updateHistoryImage(ctx.historyId, url, { mask, feather });
                             }
@@ -2906,7 +2958,8 @@
                     mask: maskCanvas.toDataURL('image/png'),
                     feather: parseInt(document.getElementById('featherRange').value, 10) || 0,
                     w: inpaintW,
-                    h: inpaintH
+                    h: inpaintH,
+                    ...inpaintOutFields(inpaintFullUrl, inpaintFullW, inpaintFullH, inpaintW, inpaintH, currentRes)
                 };
             }
             return opts;
@@ -3361,7 +3414,8 @@
                         mask: opts.inpaint.mask,
                         feather: opts.inpaint.feather,
                         w: opts.inpaint.w,
-                        h: opts.inpaint.h
+                        h: opts.inpaint.h,
+                        ...inpaintFullPart(opts.inpaint)
                     };
                 }
                 addToHistory(histRec).then((id) => { histCtx.historyId = id; refreshHistoryUI(); });
@@ -4888,7 +4942,14 @@
             // A JPEG that is already editor-sized is the base as it is —
             // re-encoding it on every edit would only lose quality.
             const reuse = scale === 1 && /^data:image\/jpeg/.test(srcUrl);
-            tbMaskSession = { ...session, w, h, base: reuse ? srcUrl : tbBaseC.toDataURL('image/jpeg', 0.92) };
+            // A new mask is painted on the item's own picture: keep its size
+            // for the full-resolution blend (and a copy if it is huge).
+            let src = null;
+            if (session.mode === 'new') {
+                const f = inpaintFullFrom(img, srcUrl);
+                src = { sw: f.w, sh: f.h, ...(f.copy ? { full: f.url } : {}) };
+            }
+            tbMaskSession = { ...session, w, h, base: reuse ? srcUrl : tbBaseC.toDataURL('image/jpeg', 0.92), src };
             const stage = document.getElementById('tbStage');
             stage.classList.remove('tb-live', 'tb-painting');
             if (session.mode === 'regen') {
@@ -5010,13 +5071,24 @@
             if (tbMaskEmpty()) { tbToast('Paint the area to change first'); return; }
             diag.log('mask-finish', { mode: s.mode });
             const mask = { base: s.base, mask: tbMaskC.toDataURL('image/png'), feather: parseInt(document.getElementById('tbFeather').value, 10) || 0, w: s.w, h: s.h };
+            // Source size (and copy) for the full-resolution blend: new from
+            // this session, otherwise kept from the mask being edited.
+            const srcInfo = s.src || (s.mode === 'edit' && s.content && s.content.mask) || null;
+            if (srcInfo && srcInfo.sw) {
+                mask.sw = srcInfo.sw; mask.sh = srcInfo.sh;
+                if (srcInfo.full) mask.full = srcInfo.full;
+            }
+            // Re-blend the same raw output through the new mask. Full-size
+            // results are blended again at full size from the stored data;
+            // editor-size ones straight from the live preview.
+            const reblend = (gen) => (inpaintIsBig(gen) || !s.preview)
+                ? compositeInpaint(gen.raw, { ...gen, mask: tbMaskC, feather: mask.feather })
+                : Promise.resolve(compositeToDataUrl(s.preview.raw, s.preview.base, tbMaskC, s.w, s.h, mask.feather, tbMaskScratch));
             if (s.mode === 'regen' && s.onDone) {
                 // Classic result slot: blend, hand the result back, done.
                 s.finishing = true;
                 try {
-                    const url = s.preview
-                        ? compositeToDataUrl(s.preview.raw, s.preview.base, tbMaskC, s.w, s.h, mask.feather, tbMaskScratch)
-                        : await compositeInpaint(s.gen.raw, { base: s.gen.base, mask: mask.mask, feather: mask.feather, w: s.gen.w, h: s.gen.h });
+                    const url = await reblend(s.gen);
                     s.onDone(url, mask.mask, mask.feather);
                     tbMaskClose();
                 } catch (e) {
@@ -5047,9 +5119,7 @@
                 try {
                     // Re-composite the same raw output through the new mask —
                     // no new generation, no cost.
-                    url = s.preview
-                        ? compositeToDataUrl(s.preview.raw, s.preview.base, tbMaskC, s.w, s.h, mask.feather, tbMaskScratch)
-                        : await compositeInpaint(c.gen.raw, { base: c.gen.base, mask: mask.mask, feather: mask.feather, w: c.gen.w, h: c.gen.h });
+                    url = await reblend(c.gen);
                 } catch (e) {
                     s.finishing = false;
                     btn.textContent = 'Finish (re-blend)';
@@ -5134,9 +5204,14 @@
             }
             const opts = { mode: job.masked ? 'INPAINT' : 'IMAGE', imageModel: job.imageModel, res: job.res, ratio: job.ratio, uploads };
             if (job.masked) {
-                const m = (await load(job.masked.v)).mask;
+                const mc = await load(job.masked.v);
+                const m = mc.mask;
                 if (!m) throw new Error('The masked image has no mask');
-                opts.inpaint = { base: m.base, marked: await tbMarked(m), mask: m.mask, feather: m.feather, w: m.w, h: m.h };
+                // The masked copy's own picture is the full-resolution source
+                // (or m.full, a 4096² copy of a bigger photo). Masks saved
+                // before b61 have no source size and blend at editor size.
+                opts.inpaint = { base: m.base, marked: await tbMarked(m), mask: m.mask, feather: m.feather, w: m.w, h: m.h,
+                    ...inpaintOutFields(m.full || mc.url, m.sw, m.sh, m.w, m.h, job.res) };
             }
             return opts;
         }
@@ -5198,7 +5273,7 @@
                 }
                 const histRec = { type: 'image', dataUrl: out.dataUrl, thumb: (info && info.thumb) || undefined, prompt: out.type === 'inpaint' ? `[inpaint] ${prompt}` : prompt, model: out.model, res: out.res, ratio: out.ratio, timestamp: Date.now() };
                 if (out.type === 'inpaint') {
-                    histRec.inpaint = { raw: out.rawUrl, base: opts.inpaint.base, mask: opts.inpaint.mask, feather: opts.inpaint.feather, w: opts.inpaint.w, h: opts.inpaint.h };
+                    histRec.inpaint = { raw: out.rawUrl, base: opts.inpaint.base, mask: opts.inpaint.mask, feather: opts.inpaint.feather, w: opts.inpaint.w, h: opts.inpaint.h, ...inpaintFullPart(opts.inpaint) };
                 }
                 const histP = addToHistory(histRec);
                 histP.then(() => refreshHistoryUI());
@@ -5287,12 +5362,15 @@
             inpaintHeldRef = null;
             if (masked) {
                 const m = cm.mask;
-                uploadedImages = [{ ...tbAsUpload(masked, m.base), w: m.w, h: m.h }].concat(others, videos).slice(0, 20);
+                // The full picture (not the editor-size base), so Classic can
+                // blend at full resolution too; the editor scales it down.
+                const srcUrl = m.sw ? (m.full || cm.url) : m.base;
+                uploadedImages = [{ ...tbAsUpload(masked, srcUrl), w: m.w, h: m.h }].concat(others, videos).slice(0, 20);
                 renderPreviews();
                 inpaintSrcUrl = null;
                 if (currentMode !== 'INPAINT') setMode('INPAINT'); else moveFirstRefToEditor();
                 try {
-                    await loadInpaintBase(m.base);
+                    await loadInpaintBase(srcUrl);
                     maskCtx().drawImage(await loadImageEl(m.mask), 0, 0, maskCanvas.width, maskCanvas.height);
                     document.getElementById('featherRange').value = m.feather || 0;
                     scheduleDraftSave();
@@ -5310,6 +5388,11 @@
             let skipHeld = false;
             if (currentMode === 'INPAINT' && inpaintBaseUrl && !maskIsEmpty()) {
                 const mask = { base: inpaintBaseUrl, mask: maskCanvas.toDataURL('image/png'), feather: parseInt(document.getElementById('featherRange').value, 10) || 0, w: inpaintW, h: inpaintH };
+                const fullCopy = inpaintFullUrl && inpaintFullUrl !== inpaintSrcUrl;
+                if (inpaintSrcUrl && inpaintFullW) {
+                    mask.sw = inpaintFullW; mask.sh = inpaintFullH;
+                    if (fullCopy) mask.full = inpaintFullUrl;
+                }
                 const heldIsBase = inpaintHeldRef && inpaintHeldRef.url === inpaintSrcUrl;
                 let it = heldIsBase ? tbItems.find(i => i.id === inpaintHeldRef.id && i.kind === 'masked' && i.v) : null;
                 const c = it ? await tbContent(it) : null;
@@ -5321,7 +5404,7 @@
                         tbAssign(it, content, th);
                     }
                 } else {
-                    it = await tbAddImage(inpaintBaseUrl, inpaintW, inpaintH, { kind: 'masked', mask });
+                    it = await tbAddImage(mask.sw ? inpaintSrcUrl : inpaintBaseUrl, inpaintW, inpaintH, { kind: 'masked', mask });
                 }
                 newSel.push(it.id);
                 skipHeld = heldIsBase;
@@ -5354,6 +5437,7 @@
             inpaintLoadSeq++;
             inpaintBaseUrl = null;
             inpaintSrcUrl = null;
+            inpaintFullUrl = null; inpaintFullW = inpaintFullH = 0;
             maskUndoStack.length = 0;
             baseCanvas.width = baseCanvas.height = maskCanvas.width = maskCanvas.height = 1;
         }
