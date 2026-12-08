@@ -18,6 +18,13 @@ Two different location rules apply, and mixing them up is a recurring bug:
 
 - **Image / Veo** — ordinary regional endpoints. The region picker in settings
   drives these; `us-central1` is the default and is valid.
+- **Nano Banana 3** (`gemini-nano-banana-3`, replaced Nano Banana Pro) —
+  `locations/global`, pinned via `MODEL_LOCATIONS`; it ignores the region
+  picker, as Google documents it on the global endpoint only. Its extra
+  `generateContent` fields: `imageConfig.background`
+  (`TRANSPARENT`/`OPAQUE`/`AUTO`, transparent needs PNG), `imageConfig.task`
+  (`UPSCALE`/`SVG_LAYERING`), `imageSize` up to `8K`, and
+  `parts[].imageMetadata.referenceType` (`BASE_IMAGE`/`MASK`) for mask edits.
 - **Omni (Interactions API)** — `locations/global` on
   `aiplatform.googleapis.com`, pinned via `OMNI_LOCATION`. It ignores the
   region picker on purpose. Regional values (`us-central1`) are rejected

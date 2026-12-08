@@ -180,7 +180,21 @@
             position: absolute; left: 0; right: 0; bottom: 0; height: calc(76px + env(safe-area-inset-bottom));
             padding-bottom: env(safe-area-inset-bottom); display: flex; align-items: center; justify-content: center;
         }
-        #tbVSave { padding: 12px 36px; border-radius: 14px; font-weight: 700; font-size: 15px; }
+        #tbVSave, #tbVSvg { padding: 12px 36px; border-radius: 14px; font-weight: 700; font-size: 15px; }
+        #tbVBar { gap: 10px; }
+        #tbVSvg { display: none; }
+        #tbVSvg.show { display: block; }
+        .nb3-tool {
+            display: block; width: 100%; text-align: left; padding: 10px 12px; margin-bottom: 8px; border-radius: 12px;
+            background: #2a2e2d; font-size: 14px; font-weight: 700; color: #f0f0f0; border: 1px solid rgba(255,255,255,0.06);
+        }
+        .nb3-tool span { display: block; font-size: 10px; font-weight: 400; color: #9ca3af; margin-top: 2px; }
+        .nb3-tool:active { transform: scale(0.98); }
+        .nb3-tool:disabled { opacity: 0.35; }
+        /* Shows through only where a picture is transparent (NB3 cut-outs, layers). */
+        .tb-item > img:first-child, #tbVImg, #modalImg {
+            background: repeating-conic-gradient(#2c2c2c 0% 25%, #1d1d1d 0% 50%) 50% / 18px 18px;
+        }
         #tbCompare { display: none; }
         #tbCompare.show { display: flex; }
         #tbCmp {
@@ -299,9 +313,12 @@
         </div>
 
         <div id="imageControls" class="flex justify-between items-center gap-4 mb-6 flex-wrap">
-            <div class="flex bg-gray-700 p-1 rounded-full">
-                <button onclick="setModel('FLASH')" id="btnFLASH" class="px-4 py-1 rounded-full text-xs font-bold active-res">2.1</button>
-                <button onclick="setModel('PRO')" id="btnPRO" class="px-4 py-1 rounded-full text-xs font-bold">PRO</button>
+            <div class="flex items-center gap-2">
+                <div class="flex bg-gray-700 p-1 rounded-full">
+                    <button onclick="setModel('FLASH')" id="btnFLASH" class="px-4 py-1 rounded-full text-xs font-bold active-res">2.1</button>
+                    <button onclick="setModel('NB3')" id="btnNB3" class="px-4 py-1 rounded-full text-xs font-bold">NB 3</button>
+                </div>
+                <button onclick="setTransparent(!currentTransparent)" id="btnBG" class="hidden px-3 py-1.5 rounded-full text-xs font-bold bg-gray-700" title="Transparent background (PNG) — Nano Banana 3 only">Transparent</button>
             </div>
             <div class="flex items-center gap-4">
                 <div class="flex bg-gray-700 p-1 rounded-full">
@@ -461,6 +478,9 @@
                     <button data-view="TABLE" onclick="setView('TABLE')">Table</button>
                 </div>
                 <div class="tb-group">
+                <button id="tbTools" class="tb-icon" title="Nano Banana 3 tools: cut-out, layers, SVG, upscale" onclick="tbOpenTools()">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></svg>
+                </button>
                 <button id="tbCompare" class="tb-icon" title="Compare the two selected images" onclick="tbOpenCompare()">
                     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 2v20"/><path d="M8 10l-2 2 2 2M16 10l2 2-2 2"/></svg>
                 </button>
@@ -552,6 +572,24 @@
         </div>
     </div>
 
+    <div id="nb3Modal" class="tb-modal">
+        <div class="tb-panel" style="max-width:380px">
+            <div class="flex justify-between items-center mb-1">
+                <span class="text-base font-bold">Nano Banana 3 tools</span>
+                <button class="tb-icon" onclick="nb3Close()" title="Close">✕</button>
+            </div>
+            <p id="nb3Src" class="text-[11px] text-gray-400 mb-3"></p>
+            <button data-tool="cutout" class="nb3-tool">Remove background<span>Transparent PNG cut-out of the subject</span></button>
+            <button data-tool="layers" class="nb3-tool">Split into layers<span>Background + transparent object layers, one print each</span></button>
+            <button data-tool="svg" class="nb3-tool">Layered SVG<span>Editable text and layers (uses the prompt, 1K)</span></button>
+            <div class="flex gap-2">
+                <button data-tool="up4" class="nb3-tool flex-1">Upscale 4K<span>~CHF 0.09</span></button>
+                <button data-tool="up8" class="nb3-tool flex-1">Upscale 8K<span>~CHF 0.27 · needs a 2K source</span></button>
+            </div>
+            <p class="text-[10px] text-gray-500 mt-1">Always runs on Nano Banana 3. An 8K picture is tens of MB — heavy on an iPhone.</p>
+        </div>
+    </div>
+
     <div id="tbToast"></div>
 
     <div id="tbCmp">
@@ -568,7 +606,7 @@
     <div id="tbViewer">
         <div id="tbVStage"><img id="tbVImg" alt="" draggable="false"></div>
         <button id="tbVClose" class="tb-icon" title="Close" onclick="tbCloseViewer()">✕</button>
-        <div id="tbVBar"><button id="tbVSave" class="bg-accent" onclick="tbViewerSave()">Download</button></div>
+        <div id="tbVBar"><button id="tbVSave" class="bg-accent" onclick="tbViewerSave()">Download</button><button id="tbVSvg" class="bg-secondary" onclick="tbViewerSaveSvg()">SVG</button></div>
     </div>
 
     <div id="imageModal" class="modal" onclick="closeEnlarge(event)">
@@ -627,20 +665,31 @@
     </script>
     <script>
         const MODELS = {
-            // Stable IDs — the -preview aliases were retired on 2026-07-17.
-            PRO:   "gemini-3-pro-image",
+            // Nano Banana 3 (GA 2026-12-08) replaces Nano Banana Pro
+            // (gemini-3-pro-image): better, and a third of Pro's price.
+            NB3:   "gemini-nano-banana-3",
             // Nano Banana 2.1 (stable 2026-10-06), the default. The key stays
             // FLASH so drafts, pricing and old history records keep working.
             FLASH: "gemini-nano-banana-2.1"
         };
+        // Drafts, table jobs and settings saved before b62 may name PRO.
+        function modelKeyOf(key) {
+            if (key === 'PRO') return 'NB3';
+            return MODELS[key] ? key : 'FLASH';
+        }
+        // NB3 is documented on the global endpoint only; the others follow
+        // the region picker.
+        const MODEL_LOCATIONS = { NB3: 'global' };
         // Used for the rest of the session if a project/region doesn't serve
         // the ID above (Vertex answers 404 "was not found or your project
         // does not have access").
         const MODEL_FALLBACK_IDS = { FLASH: "gemini-3.1-flash-image" };
         const modelFallbackActive = {};
         function modelLabel(key) {
-            if (key === 'FLASH') return modelFallbackActive.FLASH ? 'NB 2' : 'NB 2.1';
-            return key;
+            const k = modelKeyOf(key);
+            if (k === 'FLASH') return modelFallbackActive.FLASH ? 'NB 2' : 'NB 2.1';
+            if (k === 'NB3') return 'NB 3';
+            return k;
         }
         const VIDEO_MODELS = {
             QUALITY: "veo-3.1-generate-preview",
@@ -660,8 +709,16 @@
             { value: "2:3", label: "2:3 (Photo P)", ratio: 2/3 },
             { value: "4:5", label: "4:5 (Classic P)", ratio: 4/5 },
             { value: "5:4", label: "5:4 (Classic L)", ratio: 5/4 },
-            { value: "21:9", label: "21:9 (Cinematic)", ratio: 21/9 }
+            { value: "21:9", label: "21:9 (Cinematic)", ratio: 21/9 },
+            // Nano Banana 3 only.
+            { value: "4:1", label: "4:1 (Banner)", ratio: 4, nb3: true },
+            { value: "1:4", label: "1:4 (Tall banner)", ratio: 1/4, nb3: true },
+            { value: "8:1", label: "8:1 (Strip)", ratio: 8, nb3: true },
+            { value: "1:8", label: "1:8 (Tall strip)", ratio: 1/8, nb3: true }
         ];
+        function ratiosFor(modelKey) {
+            return API_SUPPORTED_RATIOS.filter(r => !r.nb3 || modelKeyOf(modelKey) === 'NB3');
+        }
 
         const REGION_STORAGE = 'nanobanana_region';
         const PROXY_URL_STORAGE = 'nanobanana_proxy_url';
@@ -707,16 +764,30 @@
         let uploadedImages = [];
         let currentRes = "2K";
         let currentModel = "FLASH";
+        // NB3: ask for a transparent background (PNG cut-out).
+        let currentTransparent = false;
         let currentMode = "IMAGE";
         let currentVideoModel = "OMNI11";
         let audioCtx = null;
 
         const ratioSelect = document.getElementById('aspectRatioSelect');
-        API_SUPPORTED_RATIOS.forEach(r => {
-            const opt = document.createElement('option');
-            opt.value = r.value; opt.textContent = r.label;
-            ratioSelect.appendChild(opt);
-        });
+        // Rebuilt on every model switch (iOS ignores hidden <option>s); a
+        // ratio the new model lacks moves to the nearest one it has.
+        function renderRatioOptions(modelKey) {
+            const keep = ratioSelect.value;
+            const list = ratiosFor(modelKey);
+            ratioSelect.innerHTML = '';
+            list.forEach(r => {
+                const opt = document.createElement('option');
+                opt.value = r.value; opt.textContent = r.label;
+                ratioSelect.appendChild(opt);
+            });
+            const old = API_SUPPORTED_RATIOS.find(r => r.value === keep);
+            ratioSelect.value = !keep ? list[0].value
+                : list.some(r => r.value === keep) ? keep
+                : findClosestRatio(old ? old.ratio : 1, modelKey).value;
+        }
+        renderRatioOptions(currentModel);
 
         function getRegion() { return localStorage.getItem(REGION_STORAGE) || DEFAULT_REGION; }
         function getProxyUrl() { return (localStorage.getItem(PROXY_URL_STORAGE) || '').trim(); }
@@ -870,8 +941,8 @@
         }
         document.addEventListener('click', maybeAutoRenew, true);
 
-        function vertexEndpoint(modelId, verb) {
-            const region = getRegion();
+        function vertexEndpoint(modelId, verb, location) {
+            const region = location || getRegion();
             return `https://aiplatform.googleapis.com/v1/projects/${requireProject()}/locations/${region}/publishers/google/models/${encodeURIComponent(modelId)}:${verb}`;
         }
         function vertexOperationUrl(opName) {
@@ -968,17 +1039,27 @@
 
         // CHF prices = official Google USD price x 0.807 (the rate Google
         // applied to the free trial: USD 300 -> CHF 242).
-        //   PRO (gemini-3-pro-image):   2K $0.134, 4K $0.24  (img output $120/M tok)
-        //   FLASH (Nano Banana 2.1):    2K ~$0.067, 4K ~$0.12 (Nano Banana 2 rates; 2.1 not re-checked)
+        // Image output is billed per token; per picture (Model Garden pricing,
+        // checked 2026-12-08, global endpoint):
+        //   NB3 (gemini-nano-banana-3):   1K $0.034, 2K $0.05, 4K $0.113, 8K $0.34
+        //   FLASH (Nano Banana 2.1):      the same rates as NB3, no 8K
+        //     ($30/M image-output tokens; 1K/2K/4K/8K = 1120/1680/3780/11340)
+        //   NB 2 fallback (3.1 Flash Image): 2K $0.101, 4K $0.15 ($60/M)
+        //   (Nano Banana Pro, now replaced: 2K $0.134, 4K $0.24.)
+        //   NB3 tools are settled on the response's token counts:
+        //   input $1.50/M, text + thinking $7.50/M, image $30/M.
         //   Veo 3.1 standard: $0.40/s   Veo 3.1 fast: $0.15/s
         //   Omni Flash (old preview): flat ~0.85 CHF per generation (observed).
         //   Omni 1.1 Flash: per output second — 360p $0.03, 720p $0.10,
         //   1080p $0.15, 4K $0.30 (1080p/4K are upscales of 720p).
         const PRICING = {
             image: {
-                PRO:   { '2K': 0.11, '4K': 0.19 },
-                FLASH: { '2K': 0.05, '4K': 0.10 }
+                NB3:   { '1K': 0.027, '2K': 0.04, '4K': 0.091, '8K': 0.274 },
+                FLASH: { '1K': 0.027, '2K': 0.04, '4K': 0.091 },
+                FLASH_FALLBACK: { '2K': 0.082, '4K': 0.121 }
             },
+            // CHF per token (USD/M x 0.807 / 1e6).
+            nb3Tokens: { input: 1.5 * 0.807 / 1e6, text: 7.5 * 0.807 / 1e6, image: 30 * 0.807 / 1e6 },
             video: {
                 QUALITY: 0.32,
                 FAST:    0.12,
@@ -1029,7 +1110,20 @@
             if (amount > 0) setCreditUsed(getCreditUsed() - amount);
         }
         function priceForImage(model, res) {
-            return (PRICING.image[model] && PRICING.image[model][res]) || 0;
+            let k = modelKeyOf(model);
+            if (k === 'FLASH' && modelFallbackActive.FLASH) k = 'FLASH_FALLBACK';
+            const t = PRICING.image[k];
+            return (t && t[res]) || 0;
+        }
+        // Actual cost of an NB3 call from its usageMetadata, or null if the
+        // response carries none. Thinking is billed as text output.
+        function costFromUsage(u) {
+            if (!u || !(u.totalTokenCount || u.candidatesTokenCount)) return null;
+            const t = PRICING.nb3Tokens;
+            const details = Array.isArray(u.candidatesTokensDetails) ? u.candidatesTokensDetails : [];
+            const img = details.filter(d => d && d.modality === 'IMAGE').reduce((a, d) => a + (d.tokenCount || 0), 0);
+            const text = Math.max(0, (u.candidatesTokenCount || 0) - img) + (u.thoughtsTokenCount || 0);
+            return (u.promptTokenCount || 0) * t.input + text * t.text + img * t.image;
         }
         function priceForVideo(model, seconds) {
             return (PRICING.video[model] || 0) * (seconds || 0);
@@ -1171,9 +1265,17 @@
         }
 
         function setModel(val) {
-            currentModel = val;
-            document.getElementById('btnPRO').classList.toggle('active-res', val === 'PRO');
-            document.getElementById('btnFLASH').classList.toggle('active-res', val === 'FLASH');
+            currentModel = modelKeyOf(val);
+            document.getElementById('btnNB3').classList.toggle('active-res', currentModel === 'NB3');
+            document.getElementById('btnFLASH').classList.toggle('active-res', currentModel === 'FLASH');
+            document.getElementById('btnBG').classList.toggle('hidden', currentModel !== 'NB3');
+            renderRatioOptions(currentModel);
+            scheduleDraftSave();
+        }
+
+        function setTransparent(on) {
+            currentTransparent = !!on;
+            document.getElementById('btnBG').classList.toggle('active-res', currentTransparent);
             scheduleDraftSave();
         }
 
@@ -1240,8 +1342,8 @@
             scheduleDraftSave();
         }
 
-        function findClosestRatio(actualRatio) {
-            return API_SUPPORTED_RATIOS.reduce((prev, curr) =>
+        function findClosestRatio(actualRatio, modelKey) {
+            return ratiosFor(modelKey || currentModel).reduce((prev, curr) =>
                 Math.abs(curr.ratio - actualRatio) < Math.abs(prev.ratio - actualRatio) ? curr : prev
             );
         }
@@ -1640,31 +1742,69 @@
             return p;
         }
 
+        // NB3 takes the mask natively: a lossless PNG of exactly the base's
+        // size, white = edit, black = keep. Painted strokes are thresholded
+        // so the brush's soft edge doesn't come out grey.
+        async function binaryMaskB64(maskUrl, w, h) {
+            const img = await loadImageEl(maskUrl);
+            const c = document.createElement('canvas');
+            c.width = w; c.height = h;
+            const ctx = c.getContext('2d');
+            ctx.drawImage(img, 0, 0, w, h);
+            const id = ctx.getImageData(0, 0, w, h), d = id.data;
+            for (let i = 0; i < d.length; i += 4) {
+                const v = d[i + 3] >= 96 ? 255 : 0;
+                d[i] = d[i + 1] = d[i + 2] = v; d[i + 3] = 255;
+            }
+            ctx.putImageData(id, 0, 0);
+            const url = c.toDataURL('image/png');
+            releaseCanvas(c);
+            return url.split(',')[1];
+        }
+        function nb3InpaintPrompt(userPrompt, refCount) {
+            let p = `Edit only the masked region of the base image: ${userPrompt}. Keep everything outside the mask unchanged, and match the lighting, grain, perspective and color of the surroundings so the edit blends in.`;
+            if (refCount > 0) p += ` Use the ${refCount === 1 ? 'other image' : refCount + ' other images'} as visual reference for the edit.`;
+            return p;
+        }
+
         async function generateInpaint(prompt, opts, slot) {
             const snap = opts.inpaint;
             const refs = opts.uploads.filter(u => !u.isVideo);
             slot.setStatus('Editing masked region… (safe to background)');
+            const refParts = refs.map(u => ({ inlineData: { mimeType: u.mime, data: u.data } }));
+            const base64 = snap.base.split(',')[1];
 
-            const parts = [
-                { inlineData: { mimeType: 'image/jpeg', data: snap.base.split(',')[1] } },
+            // 2.1 (and the fallback): the base plus a copy with the region
+            // painted red, explained in the prompt.
+            const markedParts = () => [
+                { inlineData: { mimeType: 'image/jpeg', data: base64 } },
                 { inlineData: { mimeType: 'image/jpeg', data: snap.marked.split(',')[1] } },
-                ...refs.map(u => ({ inlineData: { mimeType: u.mime, data: u.data } })),
+                ...refParts,
                 { text: inpaintWrapperPrompt(prompt, refs.length) }
             ];
+            const nb3Parts = async () => [
+                { inlineData: { mimeType: 'image/jpeg', data: base64 }, imageMetadata: { referenceType: 'BASE_IMAGE' } },
+                { inlineData: { mimeType: 'image/png', data: await binaryMaskB64(snap.mask, snap.w, snap.h) }, imageMetadata: { referenceType: 'MASK' } },
+                ...refParts,
+                { text: nb3InpaintPrompt(prompt, refs.length) }
+            ];
 
-            const genOpts = { res: opts.res, ratio: findClosestRatio(snap.w / snap.h).value };
+            const primary = modelKeyOf(opts.imageModel || 'FLASH');
+            const genOptsFor = (m) => ({ res: m === 'NB3' ? opts.res : (opts.res === '8K' ? '4K' : opts.res), ratio: findClosestRatio(snap.w / snap.h, m).value });
+            let genOpts = genOptsFor(primary);
             const meta = (model) => ({ type: 'image', prompt: `[inpaint] ${prompt}`, model, res: genOpts.res, ratio: genOpts.ratio, timestamp: Date.now() });
 
-            const primary = opts.imageModel || 'FLASH';
             let imagePart, usedModel = primary;
             try {
+                const parts = primary === 'NB3' ? await nb3Parts() : markedParts();
                 imagePart = await attemptGenerate(primary, parts, meta(primary), genOpts);
             } catch (firstErr) {
                 console.error(`Inpaint ${primary} failed:`, firstErr);
                 if (primary === 'FLASH') throw firstErr;
                 slot.setStatus(`${modelLabel(primary)} failed — retrying ${modelLabel('FLASH')}…`);
                 await sleep(RETRY_DELAY_MS);
-                imagePart = await attemptGenerate('FLASH', parts, meta('FLASH'), genOpts);
+                genOpts = genOptsFor('FLASH');
+                imagePart = await attemptGenerate('FLASH', markedParts(), meta('FLASH'), genOpts);
                 usedModel = 'FLASH';
             }
             let rawUrl = `data:${imagePart.inlineData.mimeType || 'image/png'};base64,${imagePart.inlineData.data}`;
@@ -2113,7 +2253,24 @@
         // Small JPEG of an already decoded image. Grid cells are ~half the
         // screen wide; at 2-3x DPR that is ~700px, so thumbnails go up to
         // 768px so they aren't pixelated on retina phones.
+        // True if the decoded image has see-through pixels (NB3 cut-outs,
+        // layers). Checked on a 48 px copy; JPEG sources are skipped.
+        function imageHasAlpha(img) {
+            try {
+                if (/^data:image\/jpe?g/i.test(img.src || '')) return false;
+                const c = document.createElement('canvas');
+                c.width = 48; c.height = 48;
+                const ctx = c.getContext('2d');
+                ctx.drawImage(img, 0, 0, 48, 48);
+                const d = ctx.getImageData(0, 0, 48, 48).data;
+                releaseCanvas(c);
+                for (let i = 3; i < d.length; i += 4) if (d[i] < 250) return true;
+            } catch (_) {}
+            return false;
+        }
         function thumbFromImage(img, max = 768, type = 'image/jpeg', quality = 0.85) {
+            // A JPEG thumbnail would turn a transparent background black.
+            if (type === 'image/jpeg' && imageHasAlpha(img)) type = 'image/png';
             try {
                 const scale = Math.min(1, max / Math.max(img.naturalWidth || img.width, img.naturalHeight || img.height));
                 const cw = Math.max(1, Math.round((img.naturalWidth || img.width) * scale));
@@ -2518,18 +2675,29 @@
 
         ensureServiceWorker().then(() => syncFromServiceWorker());
 
-        function buildBody(modelKey, parts, res, ratio) {
-            const modalities = modelKey === 'FLASH' ? ['IMAGE'] : ['TEXT', 'IMAGE'];
-            return {
-                contents: [{ role: 'user', parts }],
-                generationConfig: {
-                    responseModalities: modalities,
-                    imageConfig: {
-                        imageSize: res || currentRes,
-                        aspectRatio: ratio || ratioSelect.value
-                    }
-                }
-            };
+        // extra (NB3 only, dropped for other models):
+        //   background: 'TRANSPARENT' | 'OPAQUE' | 'AUTO' (transparent needs PNG)
+        //   task:       'UPSCALE' | 'SVG_LAYERING'
+        //   mimeType / quality: imageOutputOptions
+        //   thinking:   'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH'
+        // ratio null = no aspectRatio (upscale keeps the input's).
+        function buildBody(modelKey, parts, res, ratio, extra) {
+            const k = modelKeyOf(modelKey);
+            const modalities = k === 'FLASH' ? ['IMAGE'] : ['TEXT', 'IMAGE'];
+            const imageConfig = { imageSize: res || currentRes };
+            const ar = ratio === null ? null : (ratio || ratioSelect.value);
+            if (ar) imageConfig.aspectRatio = ar;
+            const generationConfig = { responseModalities: modalities, imageConfig };
+            const ex = (k === 'NB3' && extra) || {};
+            if (ex.background) imageConfig.background = ex.background;
+            if (ex.task) imageConfig.task = ex.task;
+            const mime = ex.mimeType || (ex.background === 'TRANSPARENT' ? 'image/png' : null);
+            if (mime) {
+                imageConfig.imageOutputOptions = { mimeType: mime };
+                if (ex.quality && mime === 'image/jpeg') imageConfig.imageOutputOptions.compressionQuality = ex.quality;
+            }
+            if (ex.thinking) generationConfig.thinkingConfig = { thinkingLevel: ex.thinking };
+            return { contents: [{ role: 'user', parts }], generationConfig };
         }
 
         // POST through the service worker when available, so the request
@@ -2574,11 +2742,12 @@
         function isModelUnavailable(err) {
             return /was not found|does not have access|NOT_FOUND|HTTP 404/i.test(String((err && err.message) || err));
         }
-        async function callApi(modelKey, body, meta) {
+        async function callApi(modelKeyArg, body, meta) {
+            const modelKey = modelKeyOf(modelKeyArg);
             const fallbackId = MODEL_FALLBACK_IDS[modelKey];
             const onFallback = !!(fallbackId && modelFallbackActive[modelKey]);
             const modelId = onFallback ? fallbackId : MODELS[modelKey];
-            const { url, headers } = await vertexAuth(vertexEndpoint(modelId, 'generateContent'));
+            const { url, headers } = await vertexAuth(vertexEndpoint(modelId, 'generateContent', MODEL_LOCATIONS[modelKey]));
             try {
                 return await swPost(url, headers, body, meta);
             } catch (e) {
@@ -2598,21 +2767,28 @@
         // image; a draft only if nothing else came back.
         function pickFinalImagePart(parts) {
             if (!Array.isArray(parts)) return null;
-            const imgs = parts.filter(p => p && p.inlineData && p.inlineData.data);
+            const imgs = parts.filter(p => p && p.inlineData && p.inlineData.data && !/svg/i.test(p.inlineData.mimeType || ''));
             const finals = imgs.filter(p => !p.thought);
             const pool = finals.length ? finals : imgs;
             return pool.length ? pool[pool.length - 1] : null;
         }
 
+        // All final (non-thought) images of a response, in order — NB3's
+        // layer split and SVG answers carry several.
+        function finalImageParts(parts) {
+            if (!Array.isArray(parts)) return [];
+            return parts.filter(p => p && !p.thought && p.inlineData && p.inlineData.data);
+        }
+
         // Long edge the picker asks for; a result well under it is reported.
-        const RES_EDGE = { '2K': 2048, '4K': 4096 };
+        const RES_EDGE = { '1K': 1024, '2K': 2048, '4K': 4096, '8K': 8192 };
         function isSmallerThanAsked(w, h, res) {
             const want = RES_EDGE[res];
             return !!(want && w && h && Math.max(w, h) < want * 0.9);
         }
 
         async function attemptGenerate(modelKey, parts, meta, opts) {
-            const data = await callApi(modelKey, buildBody(modelKey, parts, opts && opts.res, opts && opts.ratio), meta);
+            const data = await callApi(modelKey, buildBody(modelKey, parts, opts && opts.res, opts && opts.ratio, opts && opts.extra), meta);
             if (!data.candidates || !data.candidates[0]) throw new Error("No candidates returned (possible safety block)");
 
             const responseParts = data.candidates[0].content && data.candidates[0].content.parts;
@@ -2758,7 +2934,7 @@
         // adds a result slot on top of the output stack, and runs independently.
 
         let activeGenerations = 0;
-        const APP_BUILD = 'b61';
+        const APP_BUILD = 'b62';
         diag.session.build = APP_BUILD;
         diag.saveSession();
         function updateGlobalStatus() {
@@ -2798,7 +2974,7 @@
             return {
                 el: slot,
                 setStatus(t) { statusEl.textContent = t; },
-                setImage(url, res) {
+                setImage(url, res, svgUrl) {
                     spin.remove(); media.innerHTML = '';
                     const img = document.createElement('img');
                     // Show what the model actually delivered (no extra decode:
@@ -2817,6 +2993,28 @@
                     img.style.cursor = 'zoom-in';
                     img.addEventListener('click', () => enlarge(url, 'image'));
                     media.appendChild(img);
+                    const row = document.createElement('div');
+                    row.className = 'flex gap-2 mt-2';
+                    const tools = document.createElement('button');
+                    tools.textContent = '✦ NB 3 tools';
+                    tools.className = 'flex-1 py-2 bg-secondary rounded-lg text-xs font-bold active:scale-95 transition';
+                    tools.addEventListener('click', () => nb3Open({
+                        hasImage: true,
+                        note: 'Works on this image. Layered SVG also uses the prompt.',
+                        run: (tool) => classicRunTool(tool, url, img.naturalWidth, img.naturalHeight)
+                    }));
+                    row.appendChild(tools);
+                    if (svgUrl) {
+                        const sv = document.createElement('button');
+                        sv.textContent = 'Preparing SVG…';
+                        sv.disabled = true;
+                        sv.className = 'flex-1 py-2 bg-accent rounded-lg text-xs font-bold active:scale-95 transition';
+                        let file = null;
+                        svgFileFrom(svgUrl).then((f) => { file = f; sv.disabled = false; sv.textContent = '⬇ Layered SVG'; });
+                        sv.addEventListener('click', () => { if (file) shareOrDownload(file); });
+                        row.appendChild(sv);
+                    }
+                    slot.appendChild(row);
                     slot.dataset.done = '1';
                 },
                 setVideo(url) {
@@ -2944,6 +3142,7 @@
                 imageModel: currentModel,
                 res: currentRes,
                 ratio: ratioSelect.value,
+                transparent: currentTransparent && currentModel === 'NB3',
                 videoAspect: document.getElementById('videoAspectSelect').value,
                 videoModel: currentVideoModel,
                 videoRes: document.getElementById('videoResSelect').value || '720p',
@@ -2965,24 +3164,211 @@
             return opts;
         }
 
+        // A ratio the model serves: NB3's banner/strip ratios fall back to
+        // the nearest one for the other models.
+        function ratioForModel(value, modelKey) {
+            if (ratiosFor(modelKey).some(r => r.value === value)) return value;
+            const r = API_SUPPORTED_RATIOS.find(x => x.value === value);
+            return findClosestRatio(r ? r.ratio : 1, modelKey).value;
+        }
+
         async function generateImage(prompt, opts, slot) {
-            slot.setStatus(`Crafting with ${modelLabel(opts.imageModel)}… (safe to background)`);
+            const model = modelKeyOf(opts.imageModel);
+            slot.setStatus(`Crafting with ${modelLabel(model)}${opts.transparent && model === 'NB3' ? ' (transparent)' : ''}… (safe to background)`);
             const parts = opts.uploads.map(u => ({ inlineData: { mimeType: u.mime, data: u.data } }));
             parts.push({ text: prompt });
-            const imgMeta = (model) => ({ type: 'image', prompt, model, res: opts.res, ratio: opts.ratio, timestamp: Date.now() });
-            let imagePart, usedModel = opts.imageModel;
+            const imgMeta = (m) => ({ type: 'image', prompt, model: m, res: opts.res, ratio: opts.ratio, timestamp: Date.now() });
+            const extra = (model === 'NB3' && opts.transparent) ? { background: 'TRANSPARENT' } : null;
+            let imagePart, usedModel = model;
             try {
-                imagePart = await attemptGenerate(opts.imageModel, parts, imgMeta(opts.imageModel), opts);
+                imagePart = await attemptGenerate(model, parts, imgMeta(model), { ...opts, extra });
             } catch (firstErr) {
-                console.error(`First attempt (${opts.imageModel}) failed:`, firstErr);
-                slot.setStatus(`${modelLabel(opts.imageModel)} failed — retrying ${modelLabel('FLASH')}…`);
+                console.error(`First attempt (${model}) failed:`, firstErr);
+                slot.setStatus(`${modelLabel(model)} failed — retrying ${modelLabel('FLASH')}…`);
                 await sleep(RETRY_DELAY_MS);
-                imagePart = await attemptGenerate('FLASH', parts, imgMeta('FLASH'), opts);
+                imagePart = await attemptGenerate('FLASH', parts, imgMeta('FLASH'), { ...opts, ratio: ratioForModel(opts.ratio, 'FLASH'), res: opts.res === '8K' ? '4K' : opts.res });
                 usedModel = 'FLASH';
             }
             const b64 = imagePart.inlineData.data;
             const mime = imagePart.inlineData.mimeType || 'image/png';
             return { type: 'image', dataUrl: `data:${mime};base64,${b64}`, model: modelLabel(usedModel), res: opts.res, ratio: opts.ratio, cost: priceForImage(usedModel, opts.res) };
+        }
+
+        // ---- Nano Banana 3 tools -------------------------------------------
+        // One-tap jobs on an existing picture (always NB3, no fallback):
+        //   cutout  transparent-background PNG of the subject
+        //   layers  background + transparent object layers (several images)
+        //   svg     layered SVG with live text + a PNG preview (task SVG_LAYERING)
+        //   up4/up8 upscale (task UPSCALE); 8K needs a ~2K source
+        const NB3_TOOLS = {
+            cutout: { label: 'Cut-out', needsImage: true, status: 'Removing background…' },
+            layers: { label: 'Layers', needsImage: true, status: 'Splitting into layers…' },
+            svg:    { label: 'Layered SVG', needsImage: false, status: 'Building layered SVG…' },
+            up4:    { label: 'Upscale 4K', needsImage: true, status: 'Upscaling to 4K…' },
+            up8:    { label: 'Upscale 8K', needsImage: true, status: 'Upscaling to 8K…' }
+        };
+        const NB3_CUTOUT_PROMPT = 'Remove the background from this image. Keep the main subject exactly as it is (same shape, colors, lighting and detail) on a fully transparent background.';
+        const NB3_LAYERS_PROMPT = 'Decompose the layers in this image. Display only each individual layer.';
+        const NB3_SVG_PROMPT = 'Recreate this image as an editable layered SVG with live text.';
+        // 8K upscales are refused for smaller sources (INVALID_ARGUMENT).
+        const NB3_UP8_MIN_EDGE = 1800;
+
+        // srcs: [{data, mime, w, h}] — the first is the picture to work on
+        // (svg: all are references). Returns the request plus an estimate.
+        function nb3ToolPlan(tool, srcs, prompt, res, ratio) {
+            const img = (u) => ({ inlineData: { mimeType: u.mime, data: u.data } });
+            const src = srcs[0];
+            if (NB3_TOOLS[tool].needsImage && !src) throw new Error('Select an image first');
+            switch (tool) {
+                case 'cutout':
+                    return { res, parts: [img(src), { text: NB3_CUTOUT_PROMPT }], ratio: null, extra: { background: 'TRANSPARENT' },
+                        estimate: priceForImage('NB3', res), label: () => '[cut-out]' };
+                case 'layers':
+                    return { res, parts: [img(src), { text: NB3_LAYERS_PROMPT }], ratio: null, extra: { thinking: 'HIGH', mimeType: 'image/png' },
+                        estimate: 4 * priceForImage('NB3', res), label: (i, n) => `[layer ${i + 1}/${n}]` };
+                case 'svg': {
+                    const text = (prompt || '').trim() || (src ? NB3_SVG_PROMPT : '');
+                    if (!text) throw new Error('Describe the image for the SVG, or select one');
+                    return { res: '1K', parts: [...srcs.map(img), { text }], ratio, extra: { task: 'SVG_LAYERING', thinking: 'HIGH' },
+                        estimate: priceForImage('NB3', '1K') + 0.01, label: () => `[svg] ${text}` };
+                }
+                case 'up4':
+                case 'up8': {
+                    const target = tool === 'up8' ? '8K' : '4K';
+                    const edge = Math.max(src.w || 0, src.h || 0);
+                    if (target === '8K' && edge && edge < NB3_UP8_MIN_EDGE) throw new Error(`8K needs a source of about 2K or more (this one is ${src.w} × ${src.h}) — upscale it to 4K first.`);
+                    // 8K PNGs reach tens of MB: ask for JPEG unless the
+                    // source is a cut-out.
+                    const extra = { task: 'UPSCALE' };
+                    if (target === '8K' && !/png|webp/i.test(src.mime)) { extra.mimeType = 'image/jpeg'; extra.quality = 92; }
+                    return { res: target, parts: [img(src)], ratio: null, extra,
+                        estimate: priceForImage('NB3', target), label: () => `[upscale ${target}]` };
+                }
+            }
+            throw new Error(`Unknown tool ${tool}`);
+        }
+
+        // Raster preview of an SVG (when the answer carries none).
+        async function svgPreviewPng(svgUrl) {
+            const img = await loadImageEl(svgUrl);
+            const w = img.naturalWidth || 1024, h = img.naturalHeight || 1024;
+            const k = Math.min(1, 2048 / Math.max(w, h));
+            const c = document.createElement('canvas');
+            c.width = Math.round(w * k); c.height = Math.round(h * k);
+            c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+            const url = c.toDataURL('image/png');
+            releaseCanvas(c);
+            return url;
+        }
+
+        // Runs a plan: {images: [{url, label}], svg, cost}.
+        async function nb3RunTool(tool, plan, setStatus) {
+            setStatus(`${NB3_TOOLS[tool].status} (safe to background)`);
+            diag.log('nb3-tool', { tool, res: plan.res });
+            const meta = { type: 'image', prompt: plan.label(0, 1), model: modelLabel('NB3'), res: plan.res, ratio: plan.ratio || '—', timestamp: Date.now() };
+            const data = await callApi('NB3', buildBody('NB3', plan.parts, plan.res, plan.ratio, plan.extra), meta);
+            const parts = data && data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts;
+            const finals = finalImageParts(parts);
+            const svgPart = finals.find(p => /svg/i.test(p.inlineData.mimeType || ''));
+            let rasters = finals.filter(p => p !== svgPart);
+            const toUrl = (p) => `data:${p.inlineData.mimeType || 'image/png'};base64,${p.inlineData.data}`;
+            const svg = svgPart ? toUrl(svgPart) : null;
+            // One picture per job, except the layer split.
+            if (tool !== 'layers' && rasters.length > 1) rasters = rasters.slice(-1);
+            let urls = rasters.map(toUrl);
+            if (tool === 'svg' && !svg) throw new Error('No SVG came back — try again, or describe the layers you want.');
+            if (svg && !urls.length) {
+                try { urls = [await svgPreviewPng(svg)]; } catch (e) { console.warn('SVG preview failed:', e); }
+            }
+            if (!urls.length && !svg) {
+                const textPart = Array.isArray(parts) && parts.find(p => p.text && !p.thought);
+                throw new Error(textPart ? `No image returned. Model said: ${textPart.text.slice(0, 120)}` : 'No image in response (possible safety block)');
+            }
+            const usage = data.usageMetadata;
+            const hasImgTokens = usage && Array.isArray(usage.candidatesTokensDetails) && usage.candidatesTokensDetails.some(d => d && d.modality === 'IMAGE');
+            const cost = hasImgTokens ? costFromUsage(usage) : Math.max(1, urls.length) * priceForImage('NB3', plan.res);
+            return { images: urls.map((url, i) => ({ url, label: plan.label(i, urls.length) })), svg, cost };
+        }
+
+        // Share sheet on touch devices (iOS "Save Image" / "Save to Files"),
+        // plain download elsewhere. `file` must exist before the tap.
+        async function shareOrDownload(file) {
+            const touch = window.matchMedia && matchMedia('(pointer: coarse)').matches;
+            if (touch && navigator.canShare && navigator.canShare({ files: [file] })) {
+                try { await navigator.share({ files: [file] }); return; }
+                catch (e) {
+                    if (e && e.name === 'AbortError') return;
+                    console.warn('share() failed, falling back to download:', e);
+                }
+            }
+            const u = URL.createObjectURL(file);
+            const a = document.createElement('a');
+            a.href = u; a.download = file.name; a.style.display = 'none';
+            document.body.appendChild(a); a.click(); a.remove();
+            setTimeout(() => URL.revokeObjectURL(u), 30000);
+        }
+        async function svgFileFrom(svgUrl) {
+            const blob = await (await fetch(svgUrl)).blob();
+            return new File([blob], `nanobanana-${Date.now()}.svg`, { type: 'image/svg+xml' });
+        }
+
+        // The tools sheet. ctx: {hasImage, note, run(tool)}.
+        let nb3Ctx = null;
+        function nb3Open(ctx) {
+            nb3Ctx = ctx;
+            const m = document.getElementById('nb3Modal');
+            document.getElementById('nb3Src').textContent = ctx.note || '';
+            m.querySelectorAll('[data-tool]').forEach((b) => {
+                b.disabled = NB3_TOOLS[b.dataset.tool].needsImage && !ctx.hasImage;
+            });
+            m.classList.add('open');
+        }
+        function nb3Close() { document.getElementById('nb3Modal').classList.remove('open'); nb3Ctx = null; }
+        document.getElementById('nb3Modal').addEventListener('click', (e) => {
+            if (e.target.id === 'nb3Modal') { nb3Close(); return; }
+            const b = e.target.closest('[data-tool]');
+            if (!b || b.disabled || !nb3Ctx) return;
+            const ctx = nb3Ctx;
+            nb3Close();
+            unlockAudio();
+            ctx.run(b.dataset.tool);
+        });
+
+        // Classic: a tool on a result image; outputs go into new slots.
+        async function classicRunTool(tool, srcUrl, srcW, srcH) {
+            if (!getProject()) { document.getElementById('keyDetails').open = true; return alert('Google Cloud project ID required. Add it in the panel.'); }
+            const slot = createSlot();
+            genStarted();
+            let charged = 0;
+            try {
+                const src = srcUrl ? { data: srcUrl.split(',')[1], mime: (srcUrl.match(/^data:([^;]+)/) || [])[1] || 'image/png', w: srcW, h: srcH } : null;
+                const plan = nb3ToolPlan(tool, src ? [src] : [], document.getElementById('prompt').value, currentRes, ratioSelect.value);
+                charged = chargeCredit(plan.estimate);
+                const out = await nb3RunTool(tool, plan, (t) => slot.setStatus(t));
+                adjustCredit(out.cost - charged);
+                if (!out.images.length) {
+                    slot.setError('Layered SVG ready (no preview) — saving it now.');
+                    shareOrDownload(await svgFileFrom(out.svg));
+                }
+                for (let i = 0; i < out.images.length; i++) {
+                    const im = out.images[i];
+                    const s = i === 0 ? slot : createSlot();
+                    s.setImage(im.url, plan.res, i === 0 ? out.svg : null);
+                    const rec = { type: 'image', dataUrl: im.url, prompt: im.label, model: modelLabel('NB3'), res: plan.res, ratio: '—', timestamp: Date.now() };
+                    if (i === 0 && out.svg) rec.svg = out.svg;
+                    await addToHistory(rec);
+                }
+                refreshHistoryUI();
+                playRisingBing(false);
+                if (navigator.vibrate) navigator.vibrate(120);
+            } catch (err) {
+                console.error('NB3 tool failed:', err);
+                refundCredit(charged);
+                slot.setError(`Error: ${(err && err.message) || err}`, () => classicRunTool(tool, srcUrl, srcW, srcH));
+                playRisingBing(true);
+            } finally {
+                genEnded();
+            }
         }
 
         // Auth routes for the Interactions API. Jobs store the route so a
@@ -3486,6 +3872,7 @@
                 imageModel: currentModel,
                 // Drafts without it predate 2.1 as default; their PRO is ignored.
                 modelDefaultV: 2,
+                transparent: currentTransparent,
                 res: currentRes,
                 ratio: ratioSelect.value,
                 videoModel: currentVideoModel,
@@ -3516,9 +3903,11 @@
             draftRestoring = true;
             try {
                 if (d) {
-                    if (d.modelDefaultV === 2 && d.imageModel && MODELS[d.imageModel]) setModel(d.imageModel);
+                    // A saved PRO comes back as NB3, which replaced it.
+                    if (d.modelDefaultV === 2 && d.imageModel) setModel(modelKeyOf(d.imageModel));
+                    if (d.transparent) setTransparent(true);
                     if (d.res === '2K' || d.res === '4K') setRes(d.res);
-                    if (d.ratio) ratioSelect.value = d.ratio;
+                    if (d.ratio && [...ratioSelect.options].some(o => o.value === d.ratio)) ratioSelect.value = d.ratio;
                     setVideoModel(d.videoModel || 'OMNI11');
                     if (d.videoRes) document.getElementById('videoResSelect').value = d.videoRes;
                     if (d.videoAspect) document.getElementById('videoAspectSelect').value = d.videoAspect;
@@ -3930,6 +4319,7 @@
         // stored. Synchronous, so callers await the thumbnails first.
         function tbAssign(item, c, th) {
             const content = { url: c.url, mask: c.mask || null, gen: c.gen || null };
+            if (c.svg) content.svg = c.svg;
             const v = tbNewVerKey();
             item.v = v;
             item.thumb = th.thumb;
@@ -4055,7 +4445,7 @@
         // Keys among `keys` that nothing points at, by the state right now.
         function tbGarbage(keys) {
             const refs = new Set();
-            tbItems.forEach((i) => { if (i.v) refs.add(i.v); if (i._job) tbJobVs(i._job).forEach(v => refs.add(v)); });
+            tbItems.forEach((i) => { if (i.v) refs.add(i.v); if (i._job) tbJobVs(i._job).forEach(v => refs.add(v)); if (i._tool) i._tool.refs.forEach(r => refs.add(r.v)); });
             [...tbUndoStack, ...tbRedoStack, ...(tbRestoring ? [tbRestoring] : [])].forEach(sn => sn.forEach(i => refs.add(i.v)));
             return keys.filter(k => tbIsTableKey(k) && !refs.has(k.startsWith(TB_THUMB_PREFIX) ? k.slice(TB_THUMB_PREFIX.length) : k));
         }
@@ -4126,6 +4516,7 @@
         async function tbAddImage(url, w, h, extra) {
             const ex = extra || {};
             const content = { url, mask: ex.mask || null, gen: ex.gen || null };
+            if (ex.svg) content.svg = ex.svg;
             const th = await tbThumbsFor(content, ex.thumb);
             const item = tbPlace({ id: ex.id ?? tbNewId(), w: w || 1, h: h || 1, kind: ex.kind || 'normal', historyId: ex.historyId ?? null });
             tbCheckpoint();
@@ -4759,6 +5150,9 @@
             if (tok !== tbVToken) return;
             if (!c) { tbToast('Could not open image'); return; }
             diag.log('viewer', { mb: diagMb(c.url) });
+            tbV.svgFile = null;
+            document.getElementById('tbVSvg').classList.toggle('show', !!c.svg);
+            if (c.svg) svgFileFrom(c.svg).then((f) => { if (tok === tbVToken) tbV.svgFile = f; }).catch(() => {});
             const mime = tbMime(c.url);
             const ext = (mime.split('/')[1] || 'png').replace('jpeg', 'jpg').replace(/\+.*/, '');
             const name = `nanobanana-${Date.now()}.${ext}`;
@@ -4783,26 +5177,18 @@
             tbVEl.classList.remove('open');
             tbV.pts.clear();
             tbVImg.removeAttribute('src');
-            tbV.file = tbV.blob = null;
+            tbV.file = tbV.blob = tbV.svgFile = null;
             if (tbVUrl) { URL.revokeObjectURL(tbVUrl); tbVUrl = null; }
         }
 
         async function tbViewerSave() {
             if (!tbV.file) { tbToast('Preparing image…'); return; }
             // Touch devices (iPhone): share sheet → "Save Image". Desktop: plain download.
-            const touch = window.matchMedia && matchMedia('(pointer: coarse)').matches;
-            if (touch && navigator.canShare && navigator.canShare({ files: [tbV.file] })) {
-                try { await navigator.share({ files: [tbV.file] }); return; }
-                catch (e) {
-                    if (e && e.name === 'AbortError') return;
-                    console.warn('share() failed, falling back to download:', e);
-                }
-            }
-            const u = URL.createObjectURL(tbV.blob);
-            const a = document.createElement('a');
-            a.href = u; a.download = tbV.name; a.style.display = 'none';
-            document.body.appendChild(a); a.click(); a.remove();
-            setTimeout(() => URL.revokeObjectURL(u), 30000);
+            return shareOrDownload(tbV.file);
+        }
+        async function tbViewerSaveSvg() {
+            if (!tbV.svgFile) { tbToast('Preparing SVG…'); return; }
+            return shareOrDownload(tbV.svgFile);
         }
 
         tbVStage.addEventListener('pointerdown', (e) => {
@@ -5202,7 +5588,7 @@
                 const c = await load(r.v);
                 uploads.push({ data: c.url.split(',')[1], mime: tbMime(c.url), isVideo: false, w: r.w, h: r.h });
             }
-            const opts = { mode: job.masked ? 'INPAINT' : 'IMAGE', imageModel: job.imageModel, res: job.res, ratio: job.ratio, uploads };
+            const opts = { mode: job.masked ? 'INPAINT' : 'IMAGE', imageModel: job.imageModel, res: job.res, ratio: job.ratio, transparent: !!job.transparent, uploads };
             if (job.masked) {
                 const mc = await load(job.masked.v);
                 const m = mc.mask;
@@ -5225,6 +5611,7 @@
             const refs = sel.filter(i => i !== masked).slice(0, 20);
             const job = {
                 prompt, imageModel: currentModel, res: currentRes, ratio: ratioSelect.value,
+                transparent: currentTransparent && currentModel === 'NB3',
                 refs: refs.map(i => ({ v: i.v, w: i.w, h: i.h })),
                 masked: masked ? { v: masked.v } : null
             };
@@ -5244,12 +5631,117 @@
         }
 
         function tbRetry(item) {
-            if (!item._job) { tbRemove(item.id); return; }
+            if (!item._job && !item._tool) { tbRemove(item.id); return; }
             item.error = null;
             item.pending = true;
             item.status = 'Retrying…';
             tbRender();
-            tbRun(item);
+            if (item._tool) tbRunTool(item); else tbRun(item);
+        }
+
+        // ---- Nano Banana 3 tools on the table ----------------------------
+        // Work on print #1 (Layered SVG: every selected print is a reference,
+        // plus the prompt). A waiting card stands in until the result is in;
+        // a layer split adds one print per layer next to it.
+        function tbOpenTools() {
+            const sel = tbSelected().filter(tbSettled);
+            nb3Open({
+                hasImage: sel.length > 0,
+                note: sel.length ? `Works on print #1${sel.length > 1 ? ' (Layered SVG: all ' + sel.length + ' selected)' : ''}.` : 'Select a print for cut-out, layers and upscale. Layered SVG can start from the prompt alone.',
+                run: (tool) => tbStartTool(tool)
+            });
+        }
+        function tbStartTool(tool) {
+            if (!tbPreflight('-')) return;
+            const sel = tbSelected().filter(tbSettled);
+            const refs = (tool === 'svg' ? sel : sel.slice(0, 1)).map(i => ({ v: i.v, w: i.w, h: i.h }));
+            const prompt = tbPromptEl.value.trim();
+            if (tool === 'svg' && !refs.length && !prompt) { tbToast('Describe the SVG in the prompt first'); tbPromptEl.focus(); return; }
+            if (NB3_TOOLS[tool].needsImage && !refs.length) { tbToast('Select a print first'); return; }
+            const first = refs[0];
+            if (tool === 'up8' && Math.max(first.w, first.h) < NB3_UP8_MIN_EDGE) { tbToast(`8K needs a print of about 2K or more (this one is ${first.w} × ${first.h}) — upscale it to 4K first`, 4000); return; }
+            let w = 1000, h = 1000;
+            if (first && tool !== 'svg') { w = first.w; h = first.h; }
+            else { const r = API_SUPPORTED_RATIOS.find(x => x.value === ratioSelect.value); if (r) w = Math.round(1000 * r.ratio); }
+            const item = tbPlace({ id: tbNewId(), thumb: null, w, h, kind: 'normal', pending: true, status: NB3_TOOLS[tool].status });
+            item._tool = { tool, refs, prompt, res: currentRes, ratio: ratioSelect.value };
+            diag.log('nb3-tool-start', { tool, refs: refs.length });
+            tbItems.push(item);
+            tbRender();
+            tbRunTool(item);
+        }
+        async function tbRunTool(item) {
+            const t = item._tool;
+            const setStatus = (s) => { item.status = s.replace(/\s*\(safe to background\)/, ''); if (tbFind(item.id)) tbRender(); };
+            genStarted();
+            let charged = 0;
+            try {
+                const srcs = [];
+                for (const r of t.refs) {
+                    const c = await tbContentByV(r.v);
+                    if (!c) throw new Error('A selected image is no longer available');
+                    srcs.push({ data: c.url.split(',')[1], mime: tbMime(c.url), w: r.w, h: r.h });
+                }
+                const plan = nb3ToolPlan(t.tool, srcs, t.prompt, t.res, t.ratio);
+                charged = chargeCredit(plan.estimate);
+                const out = await nb3RunTool(t.tool, plan, setStatus);
+                adjustCredit(out.cost - charged);
+                if (!out.images.length) {
+                    // SVG without a preview: hand the file over right away.
+                    tbRemove(item.id);
+                    tbToast('Layered SVG ready (no preview) — saving it');
+                    shareOrDownload(await svgFileFrom(out.svg));
+                    return;
+                }
+                const done = [];
+                for (let i = 0; i < out.images.length; i++) {
+                    const im = out.images[i];
+                    const info = await imageInfo(im.url).catch(() => null);
+                    const rec = { type: 'image', dataUrl: im.url, thumb: (info && info.thumb) || undefined, prompt: im.label, model: modelLabel('NB3'), res: plan.res, ratio: '—', timestamp: Date.now() };
+                    if (i === 0 && out.svg) rec.svg = out.svg;
+                    const historyId = await addToHistory(rec);
+                    done.push({ ...im, info, historyId });
+                }
+                refreshHistoryUI();
+                if (tbFind(item.id)) {
+                    const [head, ...rest] = done;
+                    const content = { url: head.url, mask: null, gen: null, svg: out.svg || null };
+                    const th = await tbThumbsFor(content, head.info && head.info.thumb);
+                    if (tbFind(item.id)) {
+                        if (head.info) { item.w = head.info.w; item.h = head.info.h; }
+                        item.pending = false; item.status = '';
+                        delete item._tool;
+                        item.historyId = head.historyId;
+                        tbAssign(item, content, th);
+                        tbAddToSnapshots(item);
+                        tbSaveMeta();
+                        tbRender();
+                    }
+                    // Further layers fan out to the right of the first.
+                    for (let k = 0; k < rest.length; k++) {
+                        const r = rest[k];
+                        const it = await tbAddImage(r.url, r.info ? r.info.w : item.w, r.info ? r.info.h : item.h, { thumb: r.info && r.info.thumb, historyId: r.historyId });
+                        it.x = Math.min(0.9, (item.x || 0.5) + 0.06 * (k + 1));
+                        it.y = Math.min(0.85, (item.y || 0.55) + 0.03 * (k + 1));
+                        it.rot = (item.rot || 0) + 4 * (k + 1);
+                    }
+                    if (rest.length) { tbSaveMeta(); tbRender(); }
+                }
+                if (out.svg) tbToast('Layered SVG ready — open the print to save the .svg', 4000);
+                playRisingBing(false);
+                if (navigator.vibrate) navigator.vibrate(120);
+            } catch (err) {
+                console.error('NB3 tool failed:', err);
+                diag.log('gen-error', String((err && err.message) || err).slice(0, 120));
+                refundCredit(charged);
+                item.pending = false;
+                item.error = `Error: ${(err && err.message) || err}`.slice(0, 160);
+                if (tbFind(item.id)) tbRender();
+                playRisingBing(true);
+                if (navigator.vibrate) navigator.vibrate(120);
+            } finally {
+                genEnded();
+            }
         }
 
         async function tbRun(item) {
