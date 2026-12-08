@@ -315,10 +315,10 @@
         <div id="imageControls" class="flex justify-between items-center gap-4 mb-6 flex-wrap">
             <div class="flex items-center gap-2">
                 <div class="flex bg-gray-700 p-1 rounded-full">
-                    <button onclick="setModel('FLASH')" id="btnFLASH" class="px-4 py-1 rounded-full text-xs font-bold active-res">2.1</button>
-                    <button onclick="setModel('NB3')" id="btnNB3" class="px-4 py-1 rounded-full text-xs font-bold">NB 3</button>
+                    <button onclick="setModel('NB3')" id="btnNB3" class="px-4 py-1 rounded-full text-xs font-bold active-res">NB 3</button>
+                    <button onclick="setModel('FLASH')" id="btnFLASH" class="px-4 py-1 rounded-full text-xs font-bold">2.1</button>
                 </div>
-                <button onclick="setTransparent(!currentTransparent)" id="btnBG" class="hidden px-3 py-1.5 rounded-full text-xs font-bold bg-gray-700" title="Transparent background (PNG) — Nano Banana 3 only">Transparent</button>
+                <button onclick="setTransparent(!currentTransparent)" id="btnBG" class="px-3 py-1.5 rounded-full text-xs font-bold bg-gray-700" title="Transparent background (PNG) — Nano Banana 3 only">Transparent</button>
             </div>
             <div class="flex items-center gap-4">
                 <div class="flex bg-gray-700 p-1 rounded-full">
@@ -668,8 +668,9 @@
             // Nano Banana 3 (GA 2026-12-08) replaces Nano Banana Pro
             // (gemini-3-pro-image): better, and a third of Pro's price.
             NB3:   "gemini-nano-banana-3",
-            // Nano Banana 2.1 (stable 2026-10-06), the default. The key stays
-            // FLASH so drafts, pricing and old history records keep working.
+            // Nano Banana 2.1 (stable 2026-10-06), the second choice and the
+            // fallback. The key stays FLASH so drafts, pricing and old
+            // history records keep working.
             FLASH: "gemini-nano-banana-2.1"
         };
         // Drafts, table jobs and settings saved before b62 may name PRO.
@@ -763,7 +764,8 @@
 
         let uploadedImages = [];
         let currentRes = "2K";
-        let currentModel = "FLASH";
+        // NB3 is the default since b63 (same price as 2.1).
+        let currentModel = "NB3";
         // NB3: ask for a transparent background (PNG cut-out).
         let currentTransparent = false;
         let currentMode = "IMAGE";
@@ -2934,7 +2936,7 @@
         // adds a result slot on top of the output stack, and runs independently.
 
         let activeGenerations = 0;
-        const APP_BUILD = 'b62';
+        const APP_BUILD = 'b63';
         diag.session.build = APP_BUILD;
         diag.saveSession();
         function updateGlobalStatus() {
@@ -3870,8 +3872,9 @@
                 prompt: promptVal,
                 mode: currentMode,
                 imageModel: currentModel,
-                // Drafts without it predate 2.1 as default; their PRO is ignored.
-                modelDefaultV: 2,
+                // 2 = 2.1 was the default, 3 = NB3 is. A 2.1 saved under an
+                // older default is ignored, so NB3 takes over once.
+                modelDefaultV: 3,
                 transparent: currentTransparent,
                 res: currentRes,
                 ratio: ratioSelect.value,
@@ -3904,7 +3907,8 @@
             try {
                 if (d) {
                     // A saved PRO comes back as NB3, which replaced it.
-                    if (d.modelDefaultV === 2 && d.imageModel) setModel(modelKeyOf(d.imageModel));
+                    const savedModel = d.imageModel ? modelKeyOf(d.imageModel) : null;
+                    if (savedModel && (d.modelDefaultV === 3 || (d.modelDefaultV === 2 && savedModel !== 'FLASH'))) setModel(savedModel);
                     if (d.transparent) setTransparent(true);
                     if (d.res === '2K' || d.res === '4K') setRes(d.res);
                     if (d.ratio && [...ratioSelect.options].some(o => o.value === d.ratio)) ratioSelect.value = d.ratio;
