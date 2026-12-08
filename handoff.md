@@ -3,7 +3,12 @@ STATUS: DONE
 PUSH: ja
 
 # Ziel
-Nano Banana 3 (GA 2026-12-08) ersetzt Nano Banana Pro; neue NB3-Funktionen in die App, Preise aktualisieren.
+Nano Banana 3 (GA 2026-12-08) ersetzt Nano Banana Pro; neue NB3-Funktionen in die App, Preise aktualisieren. NB3 als Standard (b63).
+
+# Erledigt (b63)
+- NB3 ist Standard (`currentModel = "NB3"`, Knopf "NB 3" vorne, "Transparent" sofort sichtbar). 2.1 bleibt zweite Wahl und Fallback.
+- Entwürfe tragen `modelDefaultV: 3`. Ein mit v2 gespeichertes 2.1 wird einmalig ignoriert (NB3 übernimmt); NB3/PRO aus v2 und alles aus v3 bleibt.
+- Playwright (gemockt): 34/34, inkl. Neustart → NB3, v2-2.1 → NB3, v3-2.1 → 2.1.
 
 # Erledigt (b62)
 - `MODELS.NB3 = "gemini-nano-banana-3"` statt `PRO`, Knopf "NB 3". NB3 läuft fest auf `locations/global` (`MODEL_LOCATIONS`), 2.1 weiter über die Regionswahl. Alte Werte `PRO` (Entwurf, Table-Job) werden über `modelKeyOf()` zu NB3.
