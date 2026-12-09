@@ -2936,7 +2936,7 @@
         // adds a result slot on top of the output stack, and runs independently.
 
         let activeGenerations = 0;
-        const APP_BUILD = 'b64';
+        const APP_BUILD = 'b65';
         diag.session.build = APP_BUILD;
         diag.saveSession();
         function updateGlobalStatus() {
@@ -2991,9 +2991,11 @@
                         box.appendChild(tag);
                         if (short) diag.log('size-short', { w, h, res });
                     }, { once: true });
-                    img.src = url; img.className = 'w-full h-full object-contain';
+                    // A layered SVG shows as the SVG file itself.
+                    const shown = svgUrl || url;
+                    img.src = shown; img.className = 'w-full h-full object-contain';
                     img.style.cursor = 'zoom-in';
-                    img.addEventListener('click', () => enlarge(url, 'image'));
+                    img.addEventListener('click', () => enlarge(shown, 'image'));
                     media.appendChild(img);
                     const row = document.createElement('div');
                     row.className = 'flex gap-2 mt-2';
@@ -3200,9 +3202,9 @@
         // One-tap jobs on an existing picture (always NB3, no fallback):
         //   cutout  transparent-background PNG of the subject
         //   layers  background + transparent object layers (several images)
-        //   svg     layered SVG with live text (task SVG_LAYERING); what is shown
-        //           is the SVG itself, rendered here — the raster the model
-        //           sends along can look like the reference, so it is dropped
+        //   svg     layered SVG with live text (task SVG_LAYERING). The slot and
+        //           the viewer show the SVG file itself; prints, thumbnails and
+        //           the PNG download use Google's flattened preview of it
         //   up4/up8 upscale (task UPSCALE); 8K needs a ~2K source
         const NB3_TOOLS = {
             cutout: { label: 'Cut-out', needsImage: true, status: 'Removing background…' },
@@ -3214,6 +3216,9 @@
         const NB3_CUTOUT_PROMPT = 'Remove the background from this image. Keep the main subject exactly as it is (same shape, colors, lighting and detail) on a fully transparent background.';
         const NB3_LAYERS_PROMPT = 'Decompose the layers in this image. Display only each individual layer.';
         const NB3_SVG_PROMPT = 'Recreate this image as an editable layered SVG with live text.';
+        // Without this the model wraps most of a picture in embedded raster
+        // layers, and the SVG holds hardly any vector artwork.
+        const NB3_SVG_VECTOR = 'Build it as true vector artwork: draw every element with SVG shapes and paths in named layer groups, keep all text as live text, and do not embed raster images.';
         // 8K upscales are refused for smaller sources (INVALID_ARGUMENT).
         const NB3_UP8_MIN_EDGE = 1800;
 
@@ -3233,7 +3238,7 @@
                 case 'svg': {
                     const text = (prompt || '').trim() || (src ? NB3_SVG_PROMPT : '');
                     if (!text) throw new Error('Describe the image for the SVG, or select one');
-                    return { res: '1K', parts: [...srcs.map(img), { text }], ratio, extra: { task: 'SVG_LAYERING', thinking: 'HIGH' },
+                    return { res: '1K', parts: [...srcs.map(img), { text: `${text}\n\n${NB3_SVG_VECTOR}` }], ratio, extra: { task: 'SVG_LAYERING', thinking: 'HIGH' },
                         estimate: priceForImage('NB3', '1K') + 0.01, label: () => `[svg] ${text}` };
                 }
                 case 'up4':
@@ -3250,6 +3255,58 @@
                 }
             }
             throw new Error(`Unknown tool ${tool}`);
+        }
+
+        function b64ToText(b64) {
+            const bin = atob(b64);
+            const bytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+            return new TextDecoder().decode(bytes);
+        }
+        function textToB64(text) {
+            const bytes = new TextEncoder().encode(text);
+            let bin = '';
+            for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+            return btoa(bin);
+        }
+
+        // The SVG the model writes uses SVG 2 `href` on <image>/<use>. Illustrator
+        // and other editors read only `xlink:href` and drop those layers — what
+        // is left is a few shapes on white. Add `xlink:href` (and its namespace)
+        // next to every `href`, and a width/height when the root has none.
+        function svgCompat(text) {
+            let out = String(text);
+            const head = (out.match(/<svg\b[^>]*>/i) || [''])[0];
+            if (!head) return out;
+            let fixedHead = head;
+            if (!/\sxmlns:xlink\s*=/.test(head)) fixedHead = fixedHead.replace(/<svg\b/i, '<svg xmlns:xlink="http://www.w3.org/1999/xlink"');
+            if (!/\sxmlns\s*=/.test(head)) fixedHead = fixedHead.replace(/<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+            const size = svgSize(head);
+            if (!size.sized) {
+                fixedHead = fixedHead.replace(/\s(width|height)\s*=\s*("[^"]*"|'[^']*')/gi, '')
+                    .replace(/<svg\b/i, `<svg width="${size.w}" height="${size.h}"`);
+            }
+            out = out.replace(head, fixedHead);
+            return out.replace(/<(image|use|feImage|textPath)\b[^>]*>/gi, (tag) => {
+                if (/\sxlink:href\s*=/.test(tag)) return tag;
+                const m = tag.match(/\shref\s*=\s*("[^"]*"|'[^']*')/);
+                return m ? tag.replace(m[0], `${m[0]} xlink:href=${m[1]}`) : tag;
+            });
+        }
+
+        // What an SVG holds: vector shapes, live text, embedded raster images.
+        function svgStats(text) {
+            const n = (re) => (String(text).match(re) || []).length;
+            return {
+                shapes: n(/<(path|rect|circle|ellipse|polygon|polyline|line)\b/gi),
+                texts: n(/<text\b/gi),
+                images: n(/<image\b/gi)
+            };
+        }
+        function svgStatsText(info) {
+            if (!info) return '';
+            const n = (k, word) => `${k} ${word}${k === 1 ? '' : 's'}`;
+            return `${n(info.shapes, 'shape')}, ${n(info.texts, 'text')}, ${n(info.images, 'embedded image')}`;
         }
 
         // Size of an SVG from its root tag: width/height in px, else the
@@ -3311,17 +3368,28 @@
             const data = await callApi('NB3', buildBody('NB3', plan.parts, plan.res, plan.ratio, plan.extra), meta);
             const parts = data && data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts;
             const finals = finalImageParts(parts);
-            const svgPart = finals.find(p => /svg/i.test(p.inlineData.mimeType || ''));
-            let rasters = finals.filter(p => p !== svgPart);
+            // The last SVG is the finished one (earlier ones can be drafts).
+            const svgParts = finals.filter(p => /svg/i.test(p.inlineData.mimeType || ''));
+            const svgPart = svgParts.length ? svgParts[svgParts.length - 1] : null;
+            let rasters = finals.filter(p => !svgParts.includes(p));
             const toUrl = (p) => `data:${p.inlineData.mimeType || 'image/png'};base64,${p.inlineData.data}`;
-            const svg = svgPart ? toUrl(svgPart) : null;
+            let svg = null, svgInfo = null;
+            if (svgPart) {
+                const fixed = svgCompat(b64ToText(svgPart.inlineData.data));
+                svg = 'data:image/svg+xml;base64,' + textToB64(fixed);
+                svgInfo = svgStats(fixed);
+                diag.log('nb3-svg', { parts: svgParts.length, kb: Math.round(fixed.length / 1024), ...svgInfo });
+                console.info('[nb3] SVG:', svgInfo, `${svgParts.length} SVG part(s)`);
+            }
             // One picture per job, except the layer split.
             if (tool !== 'layers' && rasters.length > 1) rasters = rasters.slice(-1);
             let urls = rasters.map(toUrl);
             if (tool === 'svg' && !svg) throw new Error('No SVG came back — try again, or describe the layers you want.');
-            if (svg) {
-                // Show the SVG, never the raster that came with it. If the
-                // browser cannot draw it onto a canvas, show the SVG file as is.
+            if (svg && !urls.length) {
+                // The raster that comes with the SVG is Google's flattened
+                // render of it. Without one, draw the SVG here. Safari leaves an
+                // SVG's embedded raster layers out when it draws one onto a
+                // canvas (b64 drew every SVG and got near-white pictures).
                 try { urls = [await svgRender(svg)]; }
                 catch (e) { console.warn('SVG render failed, showing the SVG file:', e); urls = [svg]; }
             }
@@ -3332,7 +3400,7 @@
             const usage = data.usageMetadata;
             const hasImgTokens = usage && Array.isArray(usage.candidatesTokensDetails) && usage.candidatesTokensDetails.some(d => d && d.modality === 'IMAGE');
             const cost = hasImgTokens ? costFromUsage(usage) : Math.max(1, urls.length) * priceForImage('NB3', plan.res);
-            return { images: urls.map((url, i) => ({ url, label: plan.label(i, urls.length) })), svg, cost };
+            return { images: urls.map((url, i) => ({ url, label: plan.label(i, urls.length) })), svg, svgInfo, cost };
         }
 
         // Share sheet on touch devices (iOS "Save Image" / "Save to Files"),
@@ -3352,9 +3420,10 @@
             document.body.appendChild(a); a.click(); a.remove();
             setTimeout(() => URL.revokeObjectURL(u), 30000);
         }
+        // Also for SVGs saved before b65: the file gets xlink:href added.
         async function svgFileFrom(svgUrl) {
-            const blob = await (await fetch(svgUrl)).blob();
-            return new File([blob], `nanobanana-${Date.now()}.svg`, { type: 'image/svg+xml' });
+            const text = svgCompat(await (await fetch(svgUrl)).text());
+            return new File([text], `nanobanana-${Date.now()}.svg`, { type: 'image/svg+xml' });
         }
 
         // The tools sheet. ctx: {hasImage, note, run(tool)}.
@@ -5200,22 +5269,24 @@
             tbV.svgFile = null;
             document.getElementById('tbVSvg').classList.toggle('show', !!c.svg);
             if (c.svg) svgFileFrom(c.svg).then((f) => { if (tok === tbVToken) tbV.svgFile = f; }).catch(() => {});
-            const mime = c.svg ? 'image/png' : tbMime(c.url);
+            const mime = tbMime(c.url);
             const ext = (mime.split('/')[1] || 'png').replace('jpeg', 'jpg').replace(/\+.*/, '');
             const name = `nanobanana-${Date.now()}.${ext}`;
             try {
                 // A layered SVG: show and save its rendering. Prints made with
                 // b62/b63 stored the model's raster preview as their image.
-                const shown = c.svg ? await svgRender(c.svg).catch(() => c.url) : c.url;
-                if (tok !== tbVToken) return;
                 // Build the file up front: iOS only opens the share sheet from
                 // a tap if share() is called without awaiting anything first.
-                const blob = await (await fetch(shown)).blob();
+                const blob = await (await fetch(c.url)).blob();
                 if (tok !== tbVToken) return;
                 tbV.name = name;
                 tbV.blob = blob;
                 tbV.file = new File([blob], name, { type: blob.type || mime });
-                tbVUrl = URL.createObjectURL(blob);
+                // A layered SVG is shown as the SVG file itself (the browser
+                // draws its embedded layers in an <img>, unlike on a canvas).
+                const shownBlob = c.svg ? await (await fetch(c.svg)).blob() : blob;
+                if (tok !== tbVToken) return;
+                tbVUrl = URL.createObjectURL(c.svg ? new Blob([shownBlob], { type: 'image/svg+xml' }) : blob);
                 tbVImg.src = tbVUrl;
             } catch (e) {
                 console.warn('viewer: could not prepare file', e);
@@ -5778,7 +5849,7 @@
                     }
                     if (rest.length) { tbSaveMeta(); tbRender(); }
                 }
-                if (out.svg) tbToast('Layered SVG ready — open the print to save the .svg', 4000);
+                if (out.svg) tbToast(`Layered SVG ready (${svgStatsText(out.svgInfo)}) — open the print to save the .svg`, 5000);
                 playRisingBing(false);
                 if (navigator.vibrate) navigator.vibrate(120);
             } catch (err) {

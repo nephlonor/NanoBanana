@@ -5,6 +5,16 @@ PUSH: ja
 # Ziel
 Nano Banana 3 (GA 2026-12-08) ersetzt Nano Banana Pro; neue NB3-Funktionen in die App, Preise aktualisieren. NB3 als Standard (b63).
 
+# Erledigt (b65)
+- Rückmeldung zu b64: SVG im App-Bild und in Illustrator fast nur weiss. Laut Google-Notebook steckt der Bildinhalt als eingebettete Rasterebenen (`<image href="data:…">`, SVG-2-`href`) im SVG; Programme, die nur `xlink:href` lesen, lassen sie weg. Safari lässt sie beim Zeichnen auf ein Canvas weg (b64 hat jedes SVG so gezeichnet).
+- `svgCompat()`: ergänzt `xmlns:xlink` und `xlink:href` neben jedem `href` (image/use/feImage/textPath), width/height aus der viewBox. Gilt für neue SVGs und beim Speichern älterer (`svgFileFrom`).
+- Letzter SVG-Teil der Antwort statt des ersten (frühere können Entwürfe sein).
+- Anzeige ohne Canvas: Slot und Viewer zeigen die SVG-Datei selbst im `<img>`. Druck, Vorschaubilder und PNG-Download nehmen Googles Vorschau (die flache Darstellung des SVG). Nur ohne Vorschau wird gezeichnet.
+- Prompt: Zusatz "true vector artwork … do not embed raster images", damit echte Vektorgrafik kommt.
+- Toast/Diag: Anzahl Formen, Texte, eingebettete Bilder.
+- Playwright (gemockt): 40/40.
+- Offen: nicht mit echtem Vertex/Illustrator geprüft. Wenn SVGs weiter leer sind: eine Datei aus der App anschauen (Zählung im Toast / `nb3-svg` im Diag).
+
 # Erledigt (b64)
 - Layered SVG zeigt das SVG selbst: `svgRender()` zeichnet die SVG-Datei (Grösse aus width/height, sonst viewBox; "100%" wird ersetzt) als PNG mit 2048 px langer Kante. Das Raster, das das Modell mitschickt (sah aus wie das Referenzbild), wird verworfen. Kann der Browser das SVG nicht auf ein Canvas zeichnen, wird die SVG-Datei direkt angezeigt.
 - Viewer: Drucke mit SVG zeigen und speichern die SVG-Darstellung, auch ältere aus b62/b63 (deren gespeichertes Bild war noch die Vorschau). Vorschaubilder älterer Drucke und Verlaufseinträge bleiben die alte Vorschau.
