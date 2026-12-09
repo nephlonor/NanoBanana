@@ -2936,7 +2936,7 @@
         // adds a result slot on top of the output stack, and runs independently.
 
         let activeGenerations = 0;
-        const APP_BUILD = 'b63';
+        const APP_BUILD = 'b64';
         diag.session.build = APP_BUILD;
         diag.saveSession();
         function updateGlobalStatus() {
@@ -3200,7 +3200,9 @@
         // One-tap jobs on an existing picture (always NB3, no fallback):
         //   cutout  transparent-background PNG of the subject
         //   layers  background + transparent object layers (several images)
-        //   svg     layered SVG with live text + a PNG preview (task SVG_LAYERING)
+        //   svg     layered SVG with live text (task SVG_LAYERING); what is shown
+        //           is the SVG itself, rendered here — the raster the model
+        //           sends along can look like the reference, so it is dropped
         //   up4/up8 upscale (task UPSCALE); 8K needs a ~2K source
         const NB3_TOOLS = {
             cutout: { label: 'Cut-out', needsImage: true, status: 'Removing background…' },
@@ -3250,17 +3252,55 @@
             throw new Error(`Unknown tool ${tool}`);
         }
 
-        // Raster preview of an SVG (when the answer carries none).
-        async function svgPreviewPng(svgUrl) {
-            const img = await loadImageEl(svgUrl);
-            const w = img.naturalWidth || 1024, h = img.naturalHeight || 1024;
-            const k = Math.min(1, 2048 / Math.max(w, h));
-            const c = document.createElement('canvas');
-            c.width = Math.round(w * k); c.height = Math.round(h * k);
-            c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-            const url = c.toDataURL('image/png');
-            releaseCanvas(c);
-            return url;
+        // Size of an SVG from its root tag: width/height in px, else the
+        // viewBox (an SVG without either renders at 1024 × 1024).
+        function svgSize(text) {
+            const head = (String(text).match(/<svg\b[^>]*>/i) || [''])[0];
+            const px = (name) => {
+                const m = head.match(new RegExp('\\s' + name + '\\s*=\\s*["\']\\s*([\\d.]+)\\s*(?:px)?\\s*["\']', 'i'));
+                return m ? parseFloat(m[1]) : 0;
+            };
+            let w = px('width'), h = px('height');
+            const vb = head.match(/viewBox\s*=\s*["']\s*[-\d.e]+[\s,]+[-\d.e]+[\s,]+([\d.e]+)[\s,]+([\d.e]+)/i);
+            if ((!w || !h) && vb) {
+                const vw = parseFloat(vb[1]), vh = parseFloat(vb[2]);
+                if (vw > 0 && vh > 0) {
+                    if (w) h = w * vh / vw;
+                    else if (h) w = h * vw / vh;
+                    else { w = vw; h = vh; }
+                }
+            }
+            return { w: w || 1024, h: h || 1024, sized: !!(px('width') && px('height')) };
+        }
+
+        // The SVG drawn as a PNG (long edge `edge`, transparent where the SVG
+        // is). Width and height are written into the root tag first: an SVG
+        // with only a viewBox has no size of its own as an image.
+        async function svgRender(svgUrl, edge = 2048) {
+            const text = await (await fetch(svgUrl)).text();
+            const size = svgSize(text);
+            const k = edge / Math.max(size.w, size.h);
+            const W = Math.max(1, Math.round(size.w * k)), H = Math.max(1, Math.round(size.h * k));
+            let sized = text;
+            if (!size.sized) {
+                // Replace a width/height such as "100%" instead of adding a second one.
+                const head = (text.match(/<svg\b[^>]*>/i) || [''])[0];
+                const fixed = head.replace(/\s(width|height)\s*=\s*("[^"]*"|'[^']*')/gi, '')
+                    .replace(/<svg\b/i, `<svg width="${size.w}" height="${size.h}"`);
+                sized = text.replace(head, fixed);
+            }
+            const blobUrl = URL.createObjectURL(new Blob([sized], { type: 'image/svg+xml' }));
+            try {
+                const img = await loadImageEl(blobUrl);
+                const c = document.createElement('canvas');
+                c.width = W; c.height = H;
+                c.getContext('2d').drawImage(img, 0, 0, W, H);
+                const url = c.toDataURL('image/png');
+                releaseCanvas(c);
+                return url;
+            } finally {
+                URL.revokeObjectURL(blobUrl);
+            }
         }
 
         // Runs a plan: {images: [{url, label}], svg, cost}.
@@ -3279,8 +3319,11 @@
             if (tool !== 'layers' && rasters.length > 1) rasters = rasters.slice(-1);
             let urls = rasters.map(toUrl);
             if (tool === 'svg' && !svg) throw new Error('No SVG came back — try again, or describe the layers you want.');
-            if (svg && !urls.length) {
-                try { urls = [await svgPreviewPng(svg)]; } catch (e) { console.warn('SVG preview failed:', e); }
+            if (svg) {
+                // Show the SVG, never the raster that came with it. If the
+                // browser cannot draw it onto a canvas, show the SVG file as is.
+                try { urls = [await svgRender(svg)]; }
+                catch (e) { console.warn('SVG render failed, showing the SVG file:', e); urls = [svg]; }
             }
             if (!urls.length && !svg) {
                 const textPart = Array.isArray(parts) && parts.find(p => p.text && !p.thought);
@@ -5157,13 +5200,17 @@
             tbV.svgFile = null;
             document.getElementById('tbVSvg').classList.toggle('show', !!c.svg);
             if (c.svg) svgFileFrom(c.svg).then((f) => { if (tok === tbVToken) tbV.svgFile = f; }).catch(() => {});
-            const mime = tbMime(c.url);
+            const mime = c.svg ? 'image/png' : tbMime(c.url);
             const ext = (mime.split('/')[1] || 'png').replace('jpeg', 'jpg').replace(/\+.*/, '');
             const name = `nanobanana-${Date.now()}.${ext}`;
             try {
+                // A layered SVG: show and save its rendering. Prints made with
+                // b62/b63 stored the model's raster preview as their image.
+                const shown = c.svg ? await svgRender(c.svg).catch(() => c.url) : c.url;
+                if (tok !== tbVToken) return;
                 // Build the file up front: iOS only opens the share sheet from
                 // a tap if share() is called without awaiting anything first.
-                const blob = await (await fetch(c.url)).blob();
+                const blob = await (await fetch(shown)).blob();
                 if (tok !== tbVToken) return;
                 tbV.name = name;
                 tbV.blob = blob;
@@ -5172,7 +5219,7 @@
                 tbVImg.src = tbVUrl;
             } catch (e) {
                 console.warn('viewer: could not prepare file', e);
-                if (tok === tbVToken) tbVImg.src = c.url;
+                if (tok === tbVToken) tbVImg.src = c.svg || c.url;
             }
         }
 
