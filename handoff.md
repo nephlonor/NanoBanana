@@ -5,6 +5,11 @@ PUSH: ja
 # Ziel
 Nano Banana 3 (GA 2026-12-08) ersetzt Nano Banana Pro; neue NB3-Funktionen in die App, Preise aktualisieren. NB3 als Standard (b63).
 
+# Erledigt (b64)
+- Layered SVG zeigt das SVG selbst: `svgRender()` zeichnet die SVG-Datei (Grösse aus width/height, sonst viewBox; "100%" wird ersetzt) als PNG mit 2048 px langer Kante. Das Raster, das das Modell mitschickt (sah aus wie das Referenzbild), wird verworfen. Kann der Browser das SVG nicht auf ein Canvas zeichnen, wird die SVG-Datei direkt angezeigt.
+- Viewer: Drucke mit SVG zeigen und speichern die SVG-Darstellung, auch ältere aus b62/b63 (deren gespeichertes Bild war noch die Vorschau). Vorschaubilder älterer Drucke und Verlaufseinträge bleiben die alte Vorschau.
+- Playwright (gemockt): 36/36, prüft die Pixelfarbe des SVG statt der Vorschau.
+
 # Erledigt (b63)
 - NB3 ist Standard (`currentModel = "NB3"`, Knopf "NB 3" vorne, "Transparent" sofort sichtbar). 2.1 bleibt zweite Wahl und Fallback.
 - Entwürfe tragen `modelDefaultV: 3`. Ein mit v2 gespeichertes 2.1 wird einmalig ignoriert (NB3 übernimmt); NB3/PRO aus v2 und alles aus v3 bleibt.
