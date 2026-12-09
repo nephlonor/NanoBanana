@@ -13,7 +13,7 @@ Nano Banana 3 (GA 2026-12-08) ersetzt Nano Banana Pro; neue NB3-Funktionen in di
 - Prompt: Zusatz "true vector artwork … do not embed raster images", damit echte Vektorgrafik kommt.
 - Toast/Diag: Anzahl Formen, Texte, eingebettete Bilder.
 - Playwright (gemockt): 40/40.
-- Offen: nicht mit echtem Vertex/Illustrator geprüft. Wenn SVGs weiter leer sind: eine Datei aus der App anschauen (Zählung im Toast / `nb3-svg` im Diag).
+- Live geprüft (2026-12-09): SVG laut Nutzer jetzt in Ordnung. Falls es wieder leer wirkt: Zählung im Toast / `nb3-svg` im Diag ansehen.
 
 # Erledigt (b64)
 - Layered SVG zeigt das SVG selbst: `svgRender()` zeichnet die SVG-Datei (Grösse aus width/height, sonst viewBox; "100%" wird ersetzt) als PNG mit 2048 px langer Kante. Das Raster, das das Modell mitschickt (sah aus wie das Referenzbild), wird verworfen. Kann der Browser das SVG nicht auf ein Canvas zeichnen, wird die SVG-Datei direkt angezeigt.
