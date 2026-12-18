@@ -3022,7 +3022,7 @@
         // adds a result slot on top of the output stack, and runs independently.
 
         let activeGenerations = 0;
-        const APP_BUILD = 'b67';
+        const APP_BUILD = 'b68';
         diag.session.build = APP_BUILD;
         diag.saveSession();
         function updateGlobalStatus() {
@@ -3951,6 +3951,30 @@
             if (imgs > 1) return 'reference-to-video';
             return 'text-to-video';
         }
+        // Muse 2 rejects reference images over 4096 px on either side, so
+        // bigger ones are scaled down (aspect kept) just for this request.
+        // PNG where the picture has transparency, otherwise JPEG q92.
+        const MUSE2_MAX_IMAGE_PX = 4096;
+        async function museFitImage(m) {
+            if (m.isVideo) return m;
+            const src = `data:${m.mime || 'image/jpeg'};base64,${m.data}`;
+            const img = await loadImageEl(src);
+            const w = img.naturalWidth, h = img.naturalHeight;
+            if (w <= MUSE2_MAX_IMAGE_PX && h <= MUSE2_MAX_IMAGE_PX) return m;
+            const k = MUSE2_MAX_IMAGE_PX / Math.max(w, h);
+            const nw = Math.min(MUSE2_MAX_IMAGE_PX, Math.round(w * k)), nh = Math.min(MUSE2_MAX_IMAGE_PX, Math.round(h * k));
+            const c = document.createElement('canvas');
+            c.width = nw; c.height = nh;
+            const ctx = c.getContext('2d');
+            ctx.imageSmoothingQuality = 'high';
+            ctx.drawImage(img, 0, 0, nw, nh);
+            const type = imageHasAlpha(img) ? 'image/png' : 'image/jpeg';
+            const url = c.toDataURL(type, 0.92);
+            releaseCanvas(c);
+            diag.log('muse-fit', { from: `${w}x${h}`, to: `${nw}x${nh}` });
+            return { ...m, data: url.split(',')[1], mime: type, w: nw, h: nh };
+        }
+
         function buildMuseBody(task, prompt, opts) {
             const uri = (m) => `data:${m.mime || (m.isVideo ? 'video/mp4' : 'image/jpeg')};base64,${m.data}`;
             const imgs = opts.uploads.filter(m => !m.isVideo).map(uri);
@@ -4023,6 +4047,10 @@
 
         async function generateMuse(prompt, opts, slot) {
             const task = museTaskFor(opts.uploads, opts.videoTask);
+            if (opts.uploads.some(m => !m.isVideo)) {
+                slot.setStatus('Preparing reference images…');
+                opts = { ...opts, uploads: await Promise.all(opts.uploads.map(museFitImage)) };
+            }
             const body = buildMuseBody(task, prompt, opts);
             const approxMb = Math.round(JSON.stringify(body).length / 1048576 * 10) / 10;
             slot.setStatus(`Submitting to ${MUSE2_LABEL} (${task})…`);
