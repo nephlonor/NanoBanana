@@ -3,7 +3,11 @@ STATUS: DONE
 PUSH: ja
 
 # Ziel
-Meta Muse Video 2 (fal.ai) ersetzt den alten Knopf "OMNI (old)". Omni 1.1 bleibt unverändert (b66). Preis auf dem Generate-Knopf (b67). Muse-Referenzbilder max. 4096 px (b68). Wiederholung bei Meta-Ausfällen (b69).
+Meta Muse Video 2 (fal.ai) ersetzt den alten Knopf "OMNI (old)". Omni 1.1 bleibt unverändert (b66). Preis auf dem Generate-Knopf (b67). Muse-Referenzbilder max. 4096 px (b68). Wiederholung bei Meta-Ausfällen (b69). Video-Thumbnails in der History (b70).
+
+# Erledigt (b70)
+- History: Videos zeigen ein Standbild (bei ~1/3 der Länge, max. 1 s; JPEG, lange Kante 768) mit rundem Play-Knopf. `makeVideoThumb` beim Speichern (`addToHistory`); ältere Videos ohne Thumbnail werden im Hintergrund nachgezogen (`backfillThumbs`, eines nach dem anderen). Ohne dekodierbares Bild (Timeout 12 s) bleibt die bisherige Kachel.
+- Playwright: Thumbnail neu und nachgezogen ok; Layout nur mit Tailwind (in der Session gesperrt) nicht ansehbar.
 
 # Erledigt (b69)
 - Rückmeldung: 5 s klappt live, 10 s/20 s enden mit "Downstream service unavailable". Laut fal-Doku `downstream_service_unavailable` (HTTP 500): Partner-Backend (Meta) nicht erreichbar; 5xx werden von fal nicht verrechnet.
