@@ -3,7 +3,10 @@ STATUS: DONE
 PUSH: ja
 
 # Ziel
-Meta Muse Video 2 (fal.ai) ersetzt den alten Knopf "OMNI (old)". Omni 1.1 bleibt unverändert (b66). Preis auf dem Generate-Knopf (b67).
+Meta Muse Video 2 (fal.ai) ersetzt den alten Knopf "OMNI (old)". Omni 1.1 bleibt unverändert (b66). Preis auf dem Generate-Knopf (b67). Muse-Referenzbilder max. 4096 px (b68).
+
+# Erledigt (b68)
+- Muse 2: Referenzbilder über 4096 px (Breite oder Höhe) werden vor dem Senden verkleinert (`museFitImage`, Seitenverhältnis bleibt, JPEG q92 bzw. PNG bei Transparenz). Nur für die Anfrage; das Upload-Original bleibt. Omni/Bilder unberührt. Diag: `muse-fit`.
 
 # Erledigt (b67)
 - Im Video-Modus zeigt der Generate-Knopf den Preis vorab: Muse 2 "CHF x (n s)" nach gewählter Länge, Omni 1.1 "max. CHF x (≤ 10 s)" nach Auflösung (abgerechnet wird danach die echte Länge). Aktualisiert bei Modus-, Modell-, Längen- und Auflösungswechsel; Bild/Inpaint ohne Preis.
