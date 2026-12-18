@@ -37,6 +37,14 @@ Omni model IDs differ between the two APIs: the Gemini API's GA ID is
 (global). The old `gemini-omni-flash-preview` is switched off on 2026-09-30;
 the app falls back to it only when a project isn't allowed 1.1.
 
+Muse Video 2 (Meta) is the second video model and does **not** run on Vertex:
+it goes to fal.ai's queue (`queue.fal.run/meta/muse-video-2/<task>`,
+header `Authorization: Key <fal key>`, key stored in the browser as
+`nanobanana_fal_key`). The task follows the references: none → `text-to-video`,
+one image → `image-to-video`, several → `reference-to-video`, a video →
+`video-to-video` or `continue-video`. 720p only, 4–30 s. It replaced the old
+Omni preview button; Omni 1.1 is unchanged.
+
 Multi-region endpoints, if ever needed, live on their own host
 (`aiplatform.us.rep.googleapis.com`) — the plain host with `locations/us` is
 not valid.

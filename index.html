@@ -296,11 +296,15 @@
                     <input id="proxySecretInput" type="password" autocomplete="off" placeholder="Shared secret"
                         class="w-full bg-secondary p-2 rounded-lg border-none focus:ring-2 focus:ring-teal-400 text-sm mb-2">
                 </details>
+                <label class="block text-[10px] text-gray-400 mt-3 mb-1 font-semibold text-teal-300">fal.ai key (video: Meta Muse Video 2)</label>
+                <input id="falKeyInput" type="password" autocomplete="off" spellcheck="false" placeholder="fal API key (key_id:key_secret)"
+                    class="w-full bg-secondary p-2 rounded-lg border-none focus:ring-2 focus:ring-teal-400 text-sm mb-1 font-mono">
+                <a href="https://fal.ai/dashboard/keys" target="_blank" rel="noopener" class="block text-[10px] text-teal-400 mb-2 underline">→ Create a key (fal dashboard)</a>
                 <div class="flex gap-2 mt-2">
                     <button onclick="saveKey()" class="flex-1 py-2 bg-accent rounded-lg text-sm font-bold active:scale-95 transition">Save</button>
                     <button onclick="clearKey()" class="flex-1 py-2 bg-secondary rounded-lg text-sm font-bold active:scale-95 transition">Clear</button>
                 </div>
-                <p class="text-[10px] text-gray-500 mt-2">Everything authenticates with your Google sign-in — settings are stored only in this browser. Omni runs on Vertex either way: signed in it bills your own project, through the proxy it bills the project the proxy runs as.</p>
+                <p class="text-[10px] text-gray-500 mt-2">Everything authenticates with your Google sign-in — settings are stored only in this browser. Omni runs on Vertex either way: signed in it bills your own project, through the proxy it bills the project the proxy runs as. Muse Video 2 runs on fal.ai and bills your fal account.</p>
             </div>
         </details>
 
@@ -333,9 +337,25 @@
         <div id="videoControls" class="hidden justify-between items-center gap-4 mb-6 flex-wrap">
             <div class="flex bg-gray-700 p-1 rounded-full">
                 <button onclick="setVideoModel('OMNI11')" id="btnOMNI11" class="px-4 py-1 rounded-full text-xs font-bold active-res">OMNI 1.1</button>
-                <button onclick="setVideoModel('OMNI')" id="btnOMNI" class="px-4 py-1 rounded-full text-xs font-bold" title="Old preview model — Google switches it off on 30 Sep 2026">OMNI (old)</button>
+                <button onclick="setVideoModel('MUSE2')" id="btnMUSE2" class="px-4 py-1 rounded-full text-xs font-bold" title="Meta Muse Video 2 via fal.ai — 720p, 24 fps, with sound, 4–30 s">MUSE 2</button>
             </div>
             <div class="flex items-center gap-2">
+                <select id="videoTaskSelect" title="Muse 2: what to do with an uploaded video" class="hidden bg-input border-none text-sm rounded-lg p-2 focus:ring-2 focus:ring-teal-400">
+                    <option value="edit">Edit clip</option>
+                    <option value="continue">Continue clip</option>
+                </select>
+                <select id="videoDurSelect" title="Clip length (billed per second)" class="hidden bg-input border-none text-sm rounded-lg p-2 focus:ring-2 focus:ring-teal-400">
+                    <option value="4">4 s</option>
+                    <option value="5" selected>5 s</option>
+                    <option value="6">6 s</option>
+                    <option value="8">8 s</option>
+                    <option value="10">10 s</option>
+                    <option value="12">12 s</option>
+                    <option value="15">15 s</option>
+                    <option value="20">20 s</option>
+                    <option value="25">25 s</option>
+                    <option value="30">30 s</option>
+                </select>
                 <select id="videoResSelect" class="bg-input border-none text-sm rounded-lg p-2 focus:ring-2 focus:ring-teal-400">
                     <option value="360p">360p (draft)</option>
                     <option value="720p" selected>720p</option>
@@ -725,6 +745,7 @@
         const PROXY_URL_STORAGE = 'nanobanana_proxy_url';
         const PROXY_SECRET_STORAGE = 'nanobanana_proxy_secret';
         const OMNI_TOKEN_STORAGE = 'nanobanana_omni_token';
+        const FAL_KEY_STORAGE = 'nanobanana_fal_key';
         const OAUTH_CLIENT_ID_STORAGE = 'nanobanana_oauth_client_id';
         const TOKEN_EXPIRY_STORAGE = 'nanobanana_token_expiry';
         const OAUTH_ACCOUNT_STORAGE = 'nanobanana_oauth_account';
@@ -795,6 +816,7 @@
         function getProxyUrl() { return (localStorage.getItem(PROXY_URL_STORAGE) || '').trim(); }
         function getProxySecret() { return localStorage.getItem(PROXY_SECRET_STORAGE) || ''; }
         function getOmniToken() { return (localStorage.getItem(OMNI_TOKEN_STORAGE) || '').trim(); }
+        function getFalKey() { return (localStorage.getItem(FAL_KEY_STORAGE) || '').trim(); }
         function getClientId() { return (localStorage.getItem(OAUTH_CLIENT_ID_STORAGE) || '').trim(); }
         function getTokenExpiry() { return parseInt(localStorage.getItem(TOKEN_EXPIRY_STORAGE) || '0', 10); }
 
@@ -977,11 +999,13 @@
             if (proxySecretIn) proxySecretIn.value = getProxySecret();
             if (omniTokenIn) omniTokenIn.value = getOmniToken();
             if (clientIdIn) clientIdIn.value = getClientId();
+            const falKeyIn = document.getElementById('falKeyInput');
+            if (falKeyIn) falKeyIn.value = getFalKey();
             const project = getProject();
             const signedIn = !!(getClientId() || getOmniToken() || getProxyUrl());
             if (signedIn && project) {
                 const omni = getClientId() ? (getAccount() || 'auto') : (getOmniToken() ? 'token' : 'proxy');
-                status.textContent = `Signed in (${omni}) · ${project} · ${region}`;
+                status.textContent = `Signed in (${omni}) · ${project} · ${region}${getFalKey() ? ' · fal ✓' : ''}`;
                 details.open = false;
                 details.classList.add('mt-2');
                 details.classList.remove('mb-4');
@@ -1008,6 +1032,8 @@
             if (psec) localStorage.setItem(PROXY_SECRET_STORAGE, psec); else localStorage.removeItem(PROXY_SECRET_STORAGE);
             if (otok) localStorage.setItem(OMNI_TOKEN_STORAGE, otok); else localStorage.removeItem(OMNI_TOKEN_STORAGE);
             if (cid) localStorage.setItem(OAUTH_CLIENT_ID_STORAGE, cid); else localStorage.removeItem(OAUTH_CLIENT_ID_STORAGE);
+            const fkey = document.getElementById('falKeyInput').value.trim();
+            if (fkey) localStorage.setItem(FAL_KEY_STORAGE, fkey); else localStorage.removeItem(FAL_KEY_STORAGE);
             _tokenClient = null;
             updateKeyStatus();
         }
@@ -1021,6 +1047,7 @@
             localStorage.removeItem(OAUTH_CLIENT_ID_STORAGE);
             localStorage.removeItem(TOKEN_EXPIRY_STORAGE);
             localStorage.removeItem(OAUTH_ACCOUNT_STORAGE);
+            localStorage.removeItem(FAL_KEY_STORAGE);
             _tokenClient = null;
             updateKeyStatus();
         }
@@ -1054,6 +1081,9 @@
         //   Omni Flash (old preview): flat ~0.85 CHF per generation (observed).
         //   Omni 1.1 Flash: per output second — 360p $0.03, 720p $0.10,
         //   1080p $0.15, 4K $0.30 (1080p/4K are upscales of 720p).
+        //   Muse Video 2 (fal.ai): $0.08 per second, 720p only, the length
+        //   asked for (4–30 s). Third-party figure (2026-12), not on fal's
+        //   model page; fal ran a 50% launch promo until 2027-01-01.
         const PRICING = {
             image: {
                 NB3:   { '1K': 0.027, '2K': 0.04, '4K': 0.091, '8K': 0.274 },
@@ -1067,12 +1097,14 @@
                 FAST:    0.12,
                 OMNI:    0.85
             },
-            omni11PerSecond: { '360p': 0.024, '720p': 0.081, '1080p': 0.121, '4k': 0.242 }
+            omni11PerSecond: { '360p': 0.024, '720p': 0.081, '1080p': 0.121, '4k': 0.242 },
+            muse2PerSecond: 0.08 * 0.807
         };
         // Clip length isn't a request parameter (the model picks 3–10 s), so
         // charge for the maximum up front and settle on the real duration.
         const OMNI11_MAX_SECONDS = 10;
         function priceForOmni(videoModel, res, seconds) {
+            if (videoModel === 'MUSE2') return PRICING.muse2PerSecond * (seconds || 5);
             if (videoModel !== 'OMNI11') return PRICING.video.OMNI || 0;
             return (PRICING.omni11PerSecond[res] || PRICING.omni11PerSecond['720p']) * (seconds || OMNI11_MAX_SECONDS);
         }
@@ -1282,15 +1314,26 @@
         }
 
         function setVideoModel(val) {
-            currentVideoModel = OMNI_MODELS[val] ? val : 'OMNI11';
-            document.getElementById('btnOMNI11').classList.toggle('active-res', currentVideoModel === 'OMNI11');
-            document.getElementById('btnOMNI').classList.toggle('active-res', currentVideoModel === 'OMNI');
-            // Resolution control is new in 1.1; the old preview has none.
-            document.getElementById('videoResSelect').classList.toggle('hidden', currentVideoModel !== 'OMNI11');
+            // The old Omni preview is gone (switched off 2026-09-30); a draft
+            // that still names it opens on Omni 1.1.
+            currentVideoModel = val === 'MUSE2' ? 'MUSE2' : 'OMNI11';
+            const muse = currentVideoModel === 'MUSE2';
+            document.getElementById('btnOMNI11').classList.toggle('active-res', !muse);
+            document.getElementById('btnMUSE2').classList.toggle('active-res', muse);
+            document.getElementById('videoResSelect').classList.toggle('hidden', muse);
+            document.getElementById('videoDurSelect').classList.toggle('hidden', !muse);
+            updateVideoTaskVisibility();
+            renderVideoAspectOptions();
             scheduleDraftSave();
         }
 
-        // Video mode is Omni, which accepts image OR video references.
+        // Muse 2 with a video reference: edit that clip or continue it.
+        function updateVideoTaskVisibility() {
+            const el = document.getElementById('videoTaskSelect');
+            if (el) el.classList.toggle('hidden', !(currentVideoModel === 'MUSE2' && uploadedImages.some(m => m.isVideo)));
+        }
+
+        // Video mode is Omni or Muse 2, which accept image OR video references.
         function updateUploadTargets() {
             const input = document.getElementById('imageUpload');
             const label = document.getElementById('uploadLabel');
@@ -1351,12 +1394,33 @@
         }
 
         // Veo and Omni only support 16:9 and 9:16, so match the reference's
-        // orientation (landscape → 16:9, portrait/square → 9:16).
+        // orientation (landscape → 16:9, portrait/square → 9:16). Muse 2 also
+        // takes 1:1, 4:3, 3:4 and 21:9.
         const VIDEO_ASPECTS = [
             { value: '16:9', r: 16 / 9 }, { value: '9:16', r: 9 / 16 }
         ];
-        function nearestVideoAspect(ratio) {
-            return VIDEO_ASPECTS.reduce((p, c) => Math.abs(c.r - ratio) < Math.abs(p.r - ratio) ? c : p).value;
+        const MUSE2_ASPECTS = VIDEO_ASPECTS.concat([
+            { value: '1:1', r: 1 }, { value: '4:3', r: 4 / 3 }, { value: '3:4', r: 3 / 4 }, { value: '21:9', r: 21 / 9 }
+        ]);
+        function videoAspectsFor(model) { return (model || currentVideoModel) === 'MUSE2' ? MUSE2_ASPECTS : VIDEO_ASPECTS; }
+        function nearestVideoAspect(ratio, model) {
+            return videoAspectsFor(model).reduce((p, c) => Math.abs(c.r - ratio) < Math.abs(p.r - ratio) ? c : p).value;
+        }
+        // Rebuilt on model switch (iOS ignores hidden <option>s); a ratio
+        // the model lacks moves to the nearest one it has.
+        function renderVideoAspectOptions() {
+            const sel = document.getElementById('videoAspectSelect');
+            if (!sel) return;
+            const keep = sel.value;
+            const list = videoAspectsFor();
+            sel.innerHTML = '';
+            list.forEach(a => {
+                const opt = document.createElement('option');
+                opt.value = a.value; opt.textContent = a.value;
+                sel.appendChild(opt);
+            });
+            const old = MUSE2_ASPECTS.find(a => a.value === keep);
+            sel.value = list.some(a => a.value === keep) ? keep : nearestVideoAspect(old ? old.r : 16 / 9);
         }
 
         // ---- Inpaint (mask-based localized edit) ----------------------------
@@ -1907,6 +1971,7 @@
         });
 
         function renderPreviews() {
+            updateVideoTaskVisibility();
             const grid = document.getElementById('previewGrid');
             const count = document.getElementById('imageCount');
             const hint = document.getElementById('previewHint');
@@ -2936,7 +3001,7 @@
         // adds a result slot on top of the output stack, and runs independently.
 
         let activeGenerations = 0;
-        const APP_BUILD = 'b65';
+        const APP_BUILD = 'b66';
         diag.session.build = APP_BUILD;
         diag.saveSession();
         function updateGlobalStatus() {
@@ -3150,6 +3215,8 @@
                 videoAspect: document.getElementById('videoAspectSelect').value,
                 videoModel: currentVideoModel,
                 videoRes: document.getElementById('videoResSelect').value || '720p',
+                videoDuration: parseInt(document.getElementById('videoDurSelect').value, 10) || 5,
+                videoTask: document.getElementById('videoTaskSelect').value || 'edit',
                 uploads: uploadedImages.map(m => ({ data: m.data, mime: m.mime, isVideo: m.isVideo, w: m.w, h: m.h }))
             };
             if (currentMode === 'INPAINT' && inpaintBaseUrl) {
@@ -3813,6 +3880,228 @@
             return { type: 'video', dataUrl, model: label, res, ratio: aspect, cost };
         }
 
+        // ---- Muse Video 2 (Meta, via fal.ai queue) ---------------------------
+        // fal's queue: POST queue.fal.run/<app>/<task> answers at once with a
+        // request_id plus status_url / response_url; the render (1–4 min) runs
+        // server-side. The URLs are stored as a job, so a reload or an iOS
+        // suspension resumes polling like an Omni interaction does.
+        // Media go inline as data: URIs (fal accepts base64 data URIs).
+        const FAL_QUEUE = 'https://queue.fal.run';
+        const MUSE2_APP = 'meta/muse-video-2';
+        const MUSE2_LABEL = 'Muse Video 2';
+        const MUSE2_MAX_WAIT_MS = 25 * 60 * 1000;
+
+        function falHeaders(json) {
+            const key = getFalKey();
+            if (!key) throw new Error('No fal.ai API key — open the panel and paste it under "fal.ai key".');
+            const h = { 'Authorization': `Key ${key}` };
+            if (json) h['Content-Type'] = 'application/json';
+            return h;
+        }
+        // fal errors: { detail: "…" } or a validation list [{ loc, msg }].
+        function falErrorMessage(status, text, data) {
+            const d = data && data.detail;
+            if (typeof d === 'string') return d;
+            if (Array.isArray(d) && d.length) {
+                return d.map(x => (x && x.msg) ? `${(x.loc || []).filter(l => l !== 'body').join('.')}: ${x.msg}` : JSON.stringify(x)).join(' · ').slice(0, 300);
+            }
+            return httpErrorMessage(status, text, data);
+        }
+        async function falGet(url) {
+            const resp = await fetch(url, { headers: falHeaders(false) });
+            const text = await resp.text();
+            let data = null;
+            try { data = JSON.parse(text); } catch (_) {}
+            if (!resp.ok) {
+                const e = new Error(falErrorMessage(resp.status, text, data));
+                e.httpStatus = resp.status;
+                throw e;
+            }
+            return data;
+        }
+
+        // The endpoint follows the references: none → text, one image →
+        // first frame, several images → references, a video → edit it or
+        // continue it (the select next to the model buttons).
+        function museTaskFor(uploads, videoTask) {
+            const imgs = uploads.filter(m => !m.isVideo).length;
+            if (uploads.some(m => m.isVideo)) return videoTask === 'continue' ? 'continue-video' : 'video-to-video';
+            if (imgs === 1) return 'image-to-video';
+            if (imgs > 1) return 'reference-to-video';
+            return 'text-to-video';
+        }
+        function buildMuseBody(task, prompt, opts) {
+            const uri = (m) => `data:${m.mime || (m.isVideo ? 'video/mp4' : 'image/jpeg')};base64,${m.data}`;
+            const imgs = opts.uploads.filter(m => !m.isVideo).map(uri);
+            const vids = opts.uploads.filter(m => m.isVideo).map(uri);
+            if (imgs.length > 20) throw new Error('Muse 2 takes at most 20 reference images.');
+            if (vids.length > (task === 'continue-video' ? 1 : 5)) throw new Error(task === 'continue-video' ? 'Continue takes one video.' : 'Muse 2 takes at most 5 videos.');
+            const duration = Math.min(30, Math.max(4, parseInt(opts.videoDuration, 10) || 5));
+            const body = { prompt, duration, resolution: '720p' };
+            // With a first frame or a clip, the model picks the ratio
+            // closest to it; otherwise send the chosen one.
+            if (task === 'text-to-video' || task === 'reference-to-video') body.aspect_ratio = opts.videoAspect || '16:9';
+            if (task === 'image-to-video') body.image_url = imgs[0];
+            else if (imgs.length) body.reference_image_urls = imgs;
+            if (task === 'video-to-video') body.video_urls = vids;
+            if (task === 'continue-video') body.video_url = vids[0];
+            return body;
+        }
+
+        async function falVideoToDataUrl(result) {
+            const url = result && result.video && result.video.url;
+            if (!url) { console.error('fal result without video:', result); throw new Error(`${MUSE2_LABEL}: completed but no video in response`); }
+            const dl = await fetch(url);
+            const ct = dl.headers.get('content-type') || '';
+            if (!dl.ok || /json|text\/html/i.test(ct)) {
+                const t = await dl.text();
+                throw new Error(`Video download failed (HTTP ${dl.status}, ${ct}): ${t.slice(0, 200)}`);
+            }
+            const blob = await dl.blob();
+            let base64 = await new Promise((res, rej) => {
+                const r = new FileReader();
+                r.onload = () => res(String(r.result).split(',')[1]);
+                r.onerror = () => rej(new Error('Failed to read video'));
+                r.readAsDataURL(blob);
+            });
+            if (!base64 || base64.length < 20000) throw new Error('Video payload invalid/too small');
+            base64 = normalizeB64(base64);
+            const sniff = sniffPayload(base64);
+            if (sniff.kind === 'text') throw new Error(`Server returned text instead of video: ${sniff.head.slice(0, 160)}`);
+            const mime = sniff.kind === 'webm' ? 'video/webm' : 'video/mp4';
+            console.log(`Muse video: container=${sniff.kind} size=${Math.round(base64.length * 3 / 4 / 1024)}KB`);
+            return `data:${mime};base64,${base64}`;
+        }
+
+        // Poll until COMPLETED, then fetch the result. A failed render shows
+        // up as an error on the status or as a 4xx/5xx on the response URL.
+        async function falPollToResult(job, onStatus, startMs) {
+            while (true) {
+                if (Date.now() - startMs > MUSE2_MAX_WAIT_MS) throw new Error('Timed out — use "Retrieve lost files" to check again later.');
+                const st = await falGet(job.statusUrl);
+                const s = st && st.status;
+                if (s === 'COMPLETED') {
+                    if (st.error) { const e = new Error(`${MUSE2_LABEL}: ${st.error}`); e.falFailed = true; throw e; }
+                    break;
+                }
+                const secs = Math.floor((Date.now() - startMs) / 1000);
+                if (onStatus) onStatus(s === 'IN_QUEUE'
+                    ? `Queued at fal${st.queue_position != null ? ` (position ${st.queue_position + 1})` : ''}… ${secs}s — safe to leave, recoverable`
+                    : `Rendering video… ${secs}s — safe to leave, recoverable`);
+                await sleep(VIDEO_POLL_INTERVAL_MS);
+            }
+            let result;
+            try {
+                result = await falGet(job.responseUrl);
+            } catch (e) {
+                if (e.httpStatus && ![401, 403, 429].includes(e.httpStatus)) e.falFailed = true;
+                throw e;
+            }
+            return falVideoToDataUrl(result);
+        }
+
+        async function generateMuse(prompt, opts, slot) {
+            const task = museTaskFor(opts.uploads, opts.videoTask);
+            const body = buildMuseBody(task, prompt, opts);
+            const approxMb = Math.round(JSON.stringify(body).length / 1048576 * 10) / 10;
+            slot.setStatus(`Submitting to ${MUSE2_LABEL} (${task})…`);
+            let sub;
+            try {
+                sub = await swPost(`${FAL_QUEUE}/${MUSE2_APP}/${task}`, falHeaders(true), body, null);
+            } catch (err) {
+                const m = (err && err.message) || 'failed';
+                if (/HTTP 401|HTTP 403|authenticat|unauthori/i.test(m)) throw new Error('fal.ai rejected the API key — check it in the panel ("fal.ai key"), then Retry.');
+                const isNet = /load failed|network|failed to fetch/i.test(m);
+                const sizeHint = (isNet && approxMb >= 8) ? ` Request is large (~${approxMb} MB) — use a shorter reference clip.` : '';
+                let detail = m;
+                const j = m.indexOf('{');
+                if (j >= 0) { try { detail = falErrorMessage(0, '', JSON.parse(m.slice(j))); } catch (_) {} }
+                throw new Error(`${MUSE2_LABEL}: ${detail}${sizeHint}`);
+            }
+            if (!sub || !sub.request_id) {
+                console.error('Unexpected fal submit response:', sub);
+                throw new Error(`${MUSE2_LABEL}: unexpected response (no request_id)`);
+            }
+            const id = sub.request_id;
+            const ref = opts.uploads[0];
+            const ratio = body.aspect_ratio || ((ref && ref.w && ref.h) ? nearestVideoAspect(ref.w / ref.h, 'MUSE2') : '—');
+            const cost = priceForOmni('MUSE2', null, body.duration);
+            const job = {
+                id, provider: 'fal', task,
+                statusUrl: sub.status_url || `${FAL_QUEUE}/${MUSE2_APP}/requests/${id}/status`,
+                responseUrl: sub.response_url || `${FAL_QUEUE}/${MUSE2_APP}/requests/${id}`,
+                prompt, model: MUSE2_LABEL, res: '720p', ratio, cost, created: Date.now()
+            };
+            activeJobIds.add(id);
+            await saveJob(job);
+            let dataUrl;
+            try {
+                slot.setStatus(`Rendering (${MUSE2_LABEL})… — safe to leave, recoverable`);
+                dataUrl = await falPollToResult(job, (t) => slot.setStatus(t), Date.now());
+                await deleteJob(id);
+            } catch (e) {
+                if (e.falFailed) await deleteJob(id);
+                throw e;
+            } finally {
+                activeJobIds.delete(id);
+            }
+            return { type: 'video', dataUrl, model: MUSE2_LABEL, res: '720p', ratio, cost };
+        }
+
+        // Same as the Omni branch of resumeJobs, for a stored fal request.
+        // Returns true when a finished clip was saved to history.
+        async function resumeFalJob(job) {
+            activeJobIds.add(job.id);
+            try {
+                const st = await falGet(job.statusUrl);
+                if (st && st.status === 'COMPLETED') {
+                    try {
+                        if (st.error) { const e = new Error(st.error); e.falFailed = true; throw e; }
+                        const dataUrl = await falVideoToDataUrl(await falGet(job.responseUrl));
+                        await addToHistory({ type: 'video', dataUrl, prompt: job.prompt || '(recovered)', model: job.model || MUSE2_LABEL, res: job.res || '720p', ratio: job.ratio || '—', timestamp: job.created || Date.now() });
+                        await deleteJob(job.id);
+                        return true;
+                    } catch (e) {
+                        if (e.falFailed || (e.httpStatus && ![401, 403, 429].includes(e.httpStatus))) {
+                            refundCredit(job.cost || 0);
+                            await deleteJob(job.id);
+                            return false;
+                        }
+                        throw e;
+                    }
+                }
+                resumeFalJobInSlot(job);
+                return false;
+            } catch (e) {
+                if (e && e.httpStatus === 404 && Date.now() - (job.created || 0) > 24 * 3600 * 1000) await deleteJob(job.id);
+                else console.warn('fal job check failed:', job.id, e);
+                return false;
+            } finally {
+                if (!resumingFal.has(job.id)) activeJobIds.delete(job.id);
+            }
+        }
+        const resumingFal = new Set();
+        function resumeFalJobInSlot(job) {
+            resumingFal.add(job.id);
+            const slot = createSlot();
+            slot.setStatus('Resuming render…');
+            (async () => {
+                try {
+                    const dataUrl = await falPollToResult(job, (t) => slot.setStatus(t), Date.now() - Math.min(Date.now() - (job.created || Date.now()), MUSE2_MAX_WAIT_MS / 2));
+                    await deleteJob(job.id);
+                    slot.setVideo(dataUrl);
+                    addToHistory({ type: 'video', dataUrl, prompt: job.prompt || '(recovered)', model: job.model || MUSE2_LABEL, res: job.res || '720p', ratio: job.ratio || '—', timestamp: job.created || Date.now() });
+                    playRisingBing(false);
+                } catch (e) {
+                    if (e.falFailed) { refundCredit(job.cost || 0); await deleteJob(job.id); }
+                    slot.setError(`Error: ${(e && e.message) || e}`);
+                } finally {
+                    resumingFal.delete(job.id);
+                    activeJobIds.delete(job.id);
+                }
+            })();
+        }
+
         // ---- Job recovery ---------------------------------------------------
         // Any interaction id stored in the jobs table but not currently being
         // polled is checked against the server: completed → saved to history,
@@ -3824,6 +4113,10 @@
             let recovered = 0;
             for (const job of jobs) {
                 if (activeJobIds.has(job.id)) continue;
+                if (job.provider === 'fal') {
+                    if (await resumeFalJob(job)) recovered++;
+                    continue;
+                }
                 activeJobIds.add(job.id);
                 // Jobs saved before Omni was pinned may carry a regional value
                 // (us-central1); normalize so a resume doesn't 400.
@@ -3889,8 +4182,13 @@
             try {
                 let out;
                 if (opts.mode === 'VIDEO') {
-                    charged = chargeCredit(priceForOmni(opts.videoModel, opts.videoRes));
-                    out = await generateOmni(prompt, opts, slot);
+                    if (opts.videoModel === 'MUSE2') {
+                        charged = chargeCredit(priceForOmni('MUSE2', null, opts.videoDuration));
+                        out = await generateMuse(prompt, opts, slot);
+                    } else {
+                        charged = chargeCredit(priceForOmni(opts.videoModel, opts.videoRes));
+                        out = await generateOmni(prompt, opts, slot);
+                    }
                 } else if (opts.mode === 'INPAINT') {
                     charged = chargeCredit(priceForImage(opts.imageModel, opts.res));
                     out = await generateInpaint(prompt, opts, slot);
@@ -3992,6 +4290,8 @@
                 ratio: ratioSelect.value,
                 videoModel: currentVideoModel,
                 videoRes: document.getElementById('videoResSelect').value,
+                videoDuration: document.getElementById('videoDurSelect').value,
+                videoTask: document.getElementById('videoTaskSelect').value,
                 videoAspect: document.getElementById('videoAspectSelect').value,
                 inpaint,
                 saved: Date.now()
@@ -4026,6 +4326,8 @@
                     if (d.ratio && [...ratioSelect.options].some(o => o.value === d.ratio)) ratioSelect.value = d.ratio;
                     setVideoModel(d.videoModel || 'OMNI11');
                     if (d.videoRes) document.getElementById('videoResSelect').value = d.videoRes;
+                    if (d.videoDuration) document.getElementById('videoDurSelect').value = String(d.videoDuration);
+                    if (d.videoTask) document.getElementById('videoTaskSelect').value = d.videoTask;
                     if (d.videoAspect) document.getElementById('videoAspectSelect').value = d.videoAspect;
                     if (savedPrompt === null && d.prompt && !promptEl.value) promptEl.value = d.prompt;
                 }
@@ -4058,7 +4360,7 @@
             try { localStorage.setItem(DRAFT_PROMPT_KEY, e.target.value); } catch (_) {}
             scheduleDraftSave();
         });
-        ['aspectRatioSelect', 'videoResSelect', 'videoAspectSelect', 'featherRange'].forEach((id) => {
+        ['aspectRatioSelect', 'videoResSelect', 'videoDurSelect', 'videoTaskSelect', 'videoAspectSelect', 'featherRange'].forEach((id) => {
             document.getElementById(id).addEventListener('change', () => scheduleDraftSave());
         });
         // Flush a pending save before iOS freezes or discards the page.
@@ -4071,14 +4373,21 @@
         function handleGenerate() {
             unlockAudio();
             const prompt = document.getElementById('prompt').value;
-            if (!getClientId() && !getOmniToken() && !getProxyUrl()) {
+            // Muse 2 runs on fal.ai: it needs the fal key, not Google.
+            const onFal = currentMode === 'VIDEO' && currentVideoModel === 'MUSE2';
+            if (onFal && !getFalKey()) {
+                playRisingBing(true);
+                document.getElementById('keyDetails').open = true;
+                return alert('Muse 2 needs your fal.ai API key — open the panel and paste it under "fal.ai key".');
+            }
+            if (!onFal && !getClientId() && !getOmniToken() && !getProxyUrl()) {
                 playRisingBing(true);
                 document.getElementById('keyDetails').open = true;
                 return alert('Sign in with Google first — open the panel and set your OAuth Client ID.');
             }
-            // Everything except proxied Omni hits a project-scoped Vertex URL,
-            // so catch a missing project here rather than mid-generation.
-            const needsProject = currentMode !== 'VIDEO' || omniRoute().mode === 'token';
+            // Everything except proxied Omni and fal hits a project-scoped
+            // Vertex URL, so catch a missing project here rather than mid-generation.
+            const needsProject = !onFal && (currentMode !== 'VIDEO' || omniRoute().mode === 'token');
             if (needsProject && !getProject()) {
                 playRisingBing(true);
                 document.getElementById('keyDetails').open = true;
