@@ -3,7 +3,10 @@ STATUS: DONE
 PUSH: ja
 
 # Ziel
-Meta Muse Video 2 (fal.ai) ersetzt den alten Knopf "OMNI (old)". Omni 1.1 bleibt unverändert (b66).
+Meta Muse Video 2 (fal.ai) ersetzt den alten Knopf "OMNI (old)". Omni 1.1 bleibt unverändert (b66). Preis auf dem Generate-Knopf (b67).
+
+# Erledigt (b67)
+- Im Video-Modus zeigt der Generate-Knopf den Preis vorab: Muse 2 "CHF x (n s)" nach gewählter Länge, Omni 1.1 "max. CHF x (≤ 10 s)" nach Auflösung (abgerechnet wird danach die echte Länge). Aktualisiert bei Modus-, Modell-, Längen- und Auflösungswechsel; Bild/Inpaint ohne Preis.
 
 # Erledigt (b66)
 - Video-Knöpfe: OMNI 1.1 | MUSE 2. "OMNI (old)" ist weg; ein Entwurf mit dem alten Omni öffnet mit Omni 1.1. Der interne Fallback von 1.1 auf das alte Omni ist unverändert.

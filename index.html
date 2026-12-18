@@ -418,7 +418,7 @@
         </div>
 
         <button id="genBtn" onclick="handleGenerate()" class="w-full py-4 bg-accent rounded-xl font-bold shadow-lg active:scale-95 transition mb-6">
-            GENERATE
+            GENERATE<span id="genPrice" class="hidden font-normal text-sm opacity-90"></span>
         </button>
 
         <div id="outputStack" class="w-full flex flex-col gap-3"></div>
@@ -1109,6 +1109,25 @@
             return (PRICING.omni11PerSecond[res] || PRICING.omni11PerSecond['720p']) * (seconds || OMNI11_MAX_SECONDS);
         }
 
+        // Video only: the cost shows on the Generate button before the run.
+        // Muse 2 bills the chosen length; Omni 1.1 is charged for the
+        // 10 s maximum up front and settled on the real length afterwards.
+        function updateGenPrice() {
+            const el = document.getElementById('genPrice');
+            if (!el) return;
+            if (currentMode !== 'VIDEO') { el.classList.add('hidden'); el.textContent = ''; return; }
+            let txt;
+            if (currentVideoModel === 'MUSE2') {
+                const secs = parseInt(document.getElementById('videoDurSelect').value, 10) || 5;
+                txt = ` · CHF ${priceForOmni('MUSE2', null, secs).toFixed(2)} (${secs} s)`;
+            } else {
+                const res = document.getElementById('videoResSelect').value || '720p';
+                txt = ` · max. CHF ${priceForOmni('OMNI11', res).toFixed(2)} (≤ ${OMNI11_MAX_SECONDS} s)`;
+            }
+            el.textContent = txt;
+            el.classList.remove('hidden');
+        }
+
         function getCreditTotal() {
             const v = parseFloat(localStorage.getItem(CREDIT_TOTAL_KEY));
             return Number.isFinite(v) ? v : DEFAULT_CREDIT_TOTAL;
@@ -1324,6 +1343,7 @@
             document.getElementById('videoDurSelect').classList.toggle('hidden', !muse);
             updateVideoTaskVisibility();
             renderVideoAspectOptions();
+            updateGenPrice();
             scheduleDraftSave();
         }
 
@@ -1384,6 +1404,7 @@
                 promptEl.placeholder = 'Describe changes or new image...';
             }
             updateUploadTargets();
+            updateGenPrice();
             scheduleDraftSave();
         }
 
@@ -3001,7 +3022,7 @@
         // adds a result slot on top of the output stack, and runs independently.
 
         let activeGenerations = 0;
-        const APP_BUILD = 'b66';
+        const APP_BUILD = 'b67';
         diag.session.build = APP_BUILD;
         diag.saveSession();
         function updateGlobalStatus() {
@@ -4359,6 +4380,9 @@
         document.getElementById('prompt').addEventListener('input', (e) => {
             try { localStorage.setItem(DRAFT_PROMPT_KEY, e.target.value); } catch (_) {}
             scheduleDraftSave();
+        });
+        ['videoResSelect', 'videoDurSelect'].forEach((id) => {
+            document.getElementById(id).addEventListener('change', () => updateGenPrice());
         });
         ['aspectRatioSelect', 'videoResSelect', 'videoDurSelect', 'videoTaskSelect', 'videoAspectSelect', 'featherRange'].forEach((id) => {
             document.getElementById(id).addEventListener('change', () => scheduleDraftSave());
