@@ -3094,7 +3094,7 @@
         // adds a result slot on top of the output stack, and runs independently.
 
         let activeGenerations = 0;
-        const APP_BUILD = 'b70';
+        const APP_BUILD = 'b71';
         diag.session.build = APP_BUILD;
         diag.saveSession();
         function updateGlobalStatus() {
@@ -4074,8 +4074,179 @@
             return { ...m, data: url.split(',')[1], mime: type, w: nw, h: nh };
         }
 
+        // ---- Muse 2 media: compress clips, upload to fal storage ----------
+        // Phone clips (4K, high bitrate) made 25+ MB JSON bodies that iOS
+        // drops ("Load failed"). Muse renders at 720p/24 fps anyway, so a
+        // reference clip is re-encoded on the device to <= 1280 px long edge
+        // and ~2.5 Mbit/s (MediaRecorder over a canvas, sound kept through
+        // WebAudio), then every reference goes to fal's storage as a file
+        // and the request carries only its URL.
+        const MUSE2_VIDEO_MAX_EDGE = 1280;
+        const MUSE2_VIDEO_BPS = 2500000;
+        const MUSE2_VIDEO_MAX_S = 30;
+        const FAL_STORAGE_INIT = 'https://rest.fal.ai/storage/upload/initiate?storage_type=fal-cdn-v3';
+
+        function museRecorderMime() {
+            if (typeof MediaRecorder === 'undefined' || !MediaRecorder.isTypeSupported) return null;
+            // Muse takes MP4/MOV with H.264. Plain "video/mp4" can mean VP9
+            // in Chromium, so it counts only where WebM can't be recorded
+            // (Safari, which writes H.264/AAC).
+            const avc = ['video/mp4;codecs=avc1.42E01F,mp4a.40.2', 'video/mp4;codecs=avc1,mp4a', 'video/mp4;codecs=avc1']
+                .find(t => MediaRecorder.isTypeSupported(t));
+            if (avc) return avc;
+            if (MediaRecorder.isTypeSupported('video/mp4') && !MediaRecorder.isTypeSupported('video/webm')) return 'video/mp4';
+            return null;
+        }
+
+        async function b64Blob(data, mime) {
+            return (await fetch(`data:${mime};base64,${data}`)).blob();
+        }
+
+        // Re-encode one clip. Resolves { blob, mime, w, h } or null when it
+        // isn't worth it (already small) or the browser can't record MP4.
+        async function museCompressVideo(m, onProgress) {
+            const recMime = museRecorderMime();
+            const blob = await b64Blob(m.data, m.mime || 'video/mp4');
+            if (!recMime) { diag.log('muse-video', { skip: 'no-mp4-recorder', mb: +(blob.size / 1048576).toFixed(1) }); return null; }
+            const src = URL.createObjectURL(blob);
+            const v = document.createElement('video');
+            v.playsInline = true; v.setAttribute('playsinline', ''); v.preload = 'auto';
+            let ctxNode = null, raf = 0, rec = null;
+            try {
+                v.src = src;
+                await new Promise((res, rej) => {
+                    const t = setTimeout(() => rej(new Error('video metadata timeout')), 15000);
+                    v.onloadedmetadata = () => { clearTimeout(t); res(); };
+                    v.onerror = () => { clearTimeout(t); rej(new Error('video not decodable')); };
+                });
+                const w0 = v.videoWidth, h0 = v.videoHeight;
+                const dur = Math.min(Number.isFinite(v.duration) ? v.duration : MUSE2_VIDEO_MAX_S, MUSE2_VIDEO_MAX_S);
+                const bps = dur > 0 ? blob.size * 8 / dur : Infinity;
+                const isMp4 = /mp4|quicktime|mov/i.test(m.mime || '');
+                if (isMp4 && Math.max(w0, h0) <= MUSE2_VIDEO_MAX_EDGE && bps <= MUSE2_VIDEO_BPS * 1.6 && (v.duration || 0) <= MUSE2_VIDEO_MAX_S + 0.5) {
+                    diag.log('muse-video', { skip: 'small', size: `${w0}x${h0}`, mb: +(blob.size / 1048576).toFixed(1) });
+                    return null;
+                }
+                const k = Math.min(1, MUSE2_VIDEO_MAX_EDGE / Math.max(w0, h0));
+                const w = Math.max(2, Math.round(w0 * k / 2) * 2), h = Math.max(2, Math.round(h0 * k / 2) * 2);
+                const canvas = document.createElement('canvas');
+                canvas.width = w; canvas.height = h;
+                const cx = canvas.getContext('2d');
+                cx.drawImage(v, 0, 0, w, h);
+                const stream = canvas.captureStream(24);
+                // Sound: route the clip through WebAudio into the recording
+                // (not to the speaker). Needs the clip to play unmuted.
+                let withAudio = false;
+                try {
+                    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+                    if (audioCtx.state === 'suspended') await audioCtx.resume();
+                    const node = audioCtx.createMediaElementSource(v);
+                    const dest = audioCtx.createMediaStreamDestination();
+                    node.connect(dest);
+                    ctxNode = node;
+                    dest.stream.getAudioTracks().forEach(t => stream.addTrack(t));
+                    withAudio = dest.stream.getAudioTracks().length > 0;
+                } catch (e) { console.warn('muse audio route failed:', e); }
+                rec = new MediaRecorder(stream, { mimeType: recMime, videoBitsPerSecond: MUSE2_VIDEO_BPS, audioBitsPerSecond: 128000 });
+                const chunks = [];
+                rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+                const stopped = new Promise((res) => { rec.onstop = res; });
+                const draw = () => {
+                    cx.drawImage(v, 0, 0, w, h);
+                    if (onProgress) onProgress(Math.min(1, v.currentTime / (dur || 1)));
+                    if (v.currentTime >= dur || v.ended) { if (rec.state === 'recording') rec.stop(); return; }
+                    raf = v.requestVideoFrameCallback ? v.requestVideoFrameCallback(draw) : requestAnimationFrame(draw);
+                };
+                v.muted = false;
+                try { await v.play(); }
+                catch (_) {
+                    // iOS may refuse unmuted playback outside a tap: keep
+                    // the picture, lose the sound.
+                    withAudio = false;
+                    v.muted = true;
+                    await v.play();
+                }
+                rec.start(1000);
+                v.onended = () => { if (rec.state === 'recording') rec.stop(); };
+                draw();
+                const guard = setTimeout(() => { if (rec.state === 'recording') rec.stop(); }, (dur + 20) * 1000);
+                await stopped;
+                clearTimeout(guard);
+                v.pause();
+                const out = new Blob(chunks, { type: recMime.split(';')[0] });
+                diag.log('muse-video', { from: `${w0}x${h0}`, to: `${w}x${h}`, s: +dur.toFixed(1), mbIn: +(blob.size / 1048576).toFixed(1), mbOut: +(out.size / 1048576).toFixed(1), audio: withAudio });
+                if (out.size < 20000 || out.size >= blob.size) return null;
+                return { blob: out, mime: out.type, w, h };
+            } finally {
+                if (raf && v.cancelVideoFrameCallback) { try { v.cancelVideoFrameCallback(raf); } catch (_) {} }
+                try { if (ctxNode) ctxNode.disconnect(); } catch (_) {}
+                v.removeAttribute('src');
+                try { v.load(); } catch (_) {}
+                URL.revokeObjectURL(src);
+            }
+        }
+
+        // fal storage: initiate → PUT the bytes to upload_url → file_url.
+        async function falUpload(blob, contentType, name) {
+            const init = await fetch(FAL_STORAGE_INIT, {
+                method: 'POST', headers: falHeaders(true),
+                body: JSON.stringify({ content_type: contentType, file_name: name })
+            });
+            const text = await init.text();
+            let data = null;
+            try { data = JSON.parse(text); } catch (_) {}
+            if (!init.ok || !data || !data.upload_url || !data.file_url) {
+                throw new Error(`fal upload init: ${falErrorMessage(init.status, text, data)}`);
+            }
+            const put = await fetch(data.upload_url, { method: 'PUT', body: blob, headers: { 'Content-Type': contentType } });
+            if (!put.ok) throw new Error(`fal upload: HTTP ${put.status}`);
+            return data.file_url;
+        }
+
+        // Compress the clips, then upload every reference. Each upload
+        // returns with `remote` set; one that fails keeps its inline data
+        // (fine for images, and the size check below catches big ones).
+        async function musePrepareMedia(uploads, slot) {
+            const out = [];
+            const vids = uploads.filter(m => m.isVideo).length;
+            let vi = 0;
+            for (const m of uploads) {
+                if (!m.isVideo) { out.push(m); continue; }
+                vi++;
+                const tag = vids > 1 ? ` ${vi}/${vids}` : '';
+                slot.setStatus(`Compressing video${tag}… keep the app open`);
+                let c = null;
+                try {
+                    c = await museCompressVideo(m, (f) => slot.setStatus(`Compressing video${tag}… ${Math.round(f * 100)}% — keep the app open`));
+                } catch (e) {
+                    console.warn('muse video compression failed:', e);
+                    diag.log('muse-video', { error: String(e && e.message || e).slice(0, 120) });
+                }
+                out.push(c ? { ...m, blob: c.blob, mime: c.mime, w: c.w, h: c.h } : m);
+            }
+            for (let i = 0; i < out.length; i++) {
+                const m = out[i];
+                slot.setStatus(`Uploading reference ${i + 1}/${out.length} to fal…`);
+                try {
+                    const blob = m.blob || await b64Blob(m.data, m.mime || (m.isVideo ? 'video/mp4' : 'image/jpeg'));
+                    const type = blob.type || m.mime || 'application/octet-stream';
+                    const ext = (type.split('/')[1] || 'bin').split(/[;+]/)[0].replace('quicktime', 'mov').replace('jpeg', 'jpg');
+                    out[i] = { ...m, remote: await falUpload(blob, type, `ref-${i + 1}.${ext}`) };
+                } catch (e) {
+                    console.warn('fal upload failed, sending inline:', e);
+                    diag.log('muse-upload', { error: String(e && e.message || e).slice(0, 120) });
+                    if (m.blob) {
+                        // Inline needs base64 of the compressed clip.
+                        const b64 = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1]); r.onerror = rej; r.readAsDataURL(m.blob); });
+                        out[i] = { ...m, data: b64, blob: null };
+                    }
+                }
+            }
+            return out;
+        }
+
         function buildMuseBody(task, prompt, opts) {
-            const uri = (m) => `data:${m.mime || (m.isVideo ? 'video/mp4' : 'image/jpeg')};base64,${m.data}`;
+            const uri = (m) => m.remote || `data:${m.mime || (m.isVideo ? 'video/mp4' : 'image/jpeg')};base64,${m.data}`;
             const imgs = opts.uploads.filter(m => !m.isVideo).map(uri);
             const vids = opts.uploads.filter(m => m.isVideo).map(uri);
             if (imgs.length > 20) throw new Error('Muse 2 takes at most 20 reference images.');
@@ -4150,8 +4321,10 @@
                 slot.setStatus('Preparing reference images…');
                 opts = { ...opts, uploads: await Promise.all(opts.uploads.map(museFitImage)) };
             }
+            if (opts.uploads.length) opts = { ...opts, uploads: await musePrepareMedia(opts.uploads, slot) };
             const body = buildMuseBody(task, prompt, opts);
             const approxMb = Math.round(JSON.stringify(body).length / 1048576 * 10) / 10;
+            if (approxMb > 20) throw new Error(`${MUSE2_LABEL}: upload to fal storage failed and the references are too large to send inline (~${approxMb} MB). Check the connection and Retry.`);
             const ref = opts.uploads[0];
             const ratio = body.aspect_ratio || ((ref && ref.w && ref.h) ? nearestVideoAspect(ref.w / ref.h, 'MUSE2') : '—');
             const cost = priceForOmni('MUSE2', null, body.duration);
