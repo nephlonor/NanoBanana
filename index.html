@@ -2270,6 +2270,9 @@
             if (record.type === 'image' && !record.thumb) {
                 record.thumb = await makeImageThumb(record.dataUrl);
             }
+            if (record.type === 'video' && !record.thumb) {
+                record.thumb = await makeVideoThumb(record.dataUrl);
+            }
             let newId = null;
             try {
                 const db = await openHistoryDb();
@@ -2407,16 +2410,84 @@
             return d.toLocaleString(undefined, opts);
         }
 
+        // A still from the clip (about a third in, at most 1 s) as a JPEG
+        // thumbnail, long edge <= 768. null if the browser can't decode it
+        // in time — the card then keeps its plain tile.
+        async function makeVideoThumb(dataUrl) {
+            if (!dataUrl) return null;
+            const url = await videoPlaybackUrl(dataUrl);
+            const v = document.createElement('video');
+            try {
+                return await new Promise((resolve) => {
+                    let done = false;
+                    const finish = (r) => { if (!done) { done = true; clearTimeout(timer); resolve(r); } };
+                    const timer = setTimeout(() => finish(null), 12000);
+                    v.muted = true; v.playsInline = true; v.preload = 'auto';
+                    v.setAttribute('playsinline', ''); v.setAttribute('muted', '');
+                    v.onerror = () => finish(null);
+                    v.onloadeddata = () => {
+                        const d = Number.isFinite(v.duration) ? v.duration : 0;
+                        const t = Math.min(1, d / 3);
+                        if (t > 0.05) v.currentTime = t; else draw();
+                    };
+                    v.onseeked = () => draw();
+                    function draw() {
+                        try {
+                            const w = v.videoWidth, h = v.videoHeight;
+                            if (!w || !h) return finish(null);
+                            const k = Math.min(1, 768 / Math.max(w, h));
+                            const c = document.createElement('canvas');
+                            c.width = Math.round(w * k); c.height = Math.round(h * k);
+                            c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
+                            const out = c.toDataURL('image/jpeg', 0.8);
+                            releaseCanvas(c);
+                            finish(out.length > 1000 ? out : null);
+                        } catch (_) { finish(null); }
+                    }
+                    v.src = url;
+                    v.load();
+                });
+            } finally {
+                v.removeAttribute('src');
+                try { v.load(); } catch (_) {}
+                revokePlaybackUrl(url);
+            }
+        }
+
+        // Thumbnail under a video card's play button.
+        function videoThumbImg(src) {
+            const im = document.createElement('img');
+            im.src = src;
+            im.loading = 'lazy';
+            im.className = 'absolute inset-0 w-full h-full object-cover';
+            return im;
+        }
+        function videoPlayBadge() {
+            const b = document.createElement('div');
+            b.className = 'absolute inset-0 flex items-center justify-center pointer-events-none';
+            const c = document.createElement('div');
+            c.textContent = '▶';
+            c.style.cssText = 'width:44px;height:44px;border-radius:9999px;background:rgba(0,0,0,0.55);color:#fff;display:flex;align-items:center;justify-content:center;font-size:18px;padding-left:3px;box-shadow:0 0 0 2px rgba(255,255,255,0.7)';
+            b.appendChild(c);
+            return b;
+        }
+
         async function backfillThumbs(missing) {
             for (const id of missing) {
                 const rec = await getHistoryItem(id);
                 if (!rec || !rec.dataUrl) continue;
-                const thumb = await makeImageThumb(rec.dataUrl);
+                const isVideo = rec.type === 'video';
+                const thumb = isVideo ? await makeVideoThumb(rec.dataUrl) : await makeImageThumb(rec.dataUrl);
                 if (!thumb) continue;
                 rec.thumb = thumb;
                 await putHistory(rec);
                 const holder = document.querySelector(`[data-thumb="${id}"]`);
                 if (holder) {
+                    if (isVideo) {
+                        holder.insertBefore(videoThumbImg(thumb), holder.firstChild);
+                        holder.removeAttribute('data-thumb');
+                        continue;
+                    }
                     const im = document.createElement('img');
                     im.src = thumb;
                     im.className = 'w-full h-full object-cover';
@@ -2452,17 +2523,18 @@
                 const imgWrap = document.createElement('div');
                 imgWrap.className = 'aspect-square bg-black cursor-pointer relative';
                 if (isVideo) {
-                    // Never load the video in the grid — show a placeholder tile;
-                    // the clip is fetched only when tapped (one at a time).
-                    imgWrap.className = 'aspect-square cursor-pointer relative flex items-center justify-center';
+                    // Never load the video in the grid — show its stored still
+                    // with a play button; the clip is fetched only when tapped.
+                    // Older clips without a still get one in the background.
+                    imgWrap.className = 'aspect-square cursor-pointer relative overflow-hidden';
                     imgWrap.style.background = 'linear-gradient(135deg,#1f2937,#0b0f0e)';
-                    const badge = document.createElement('div');
-                    badge.textContent = '▶';
-                    badge.className = 'text-white text-3xl opacity-80 pointer-events-none';
-                    imgWrap.appendChild(badge);
+                    if (item.thumb) imgWrap.appendChild(videoThumbImg(item.thumb));
+                    else { imgWrap.setAttribute('data-thumb', item.id); missingThumbs.push(item.id); }
+                    imgWrap.appendChild(videoPlayBadge());
                     const tag = document.createElement('div');
                     tag.textContent = 'video';
-                    tag.className = 'absolute bottom-1 right-2 text-[9px] text-gray-400 pointer-events-none';
+                    tag.className = 'absolute bottom-1 right-2 text-[9px] text-gray-200 pointer-events-none';
+                    tag.style.textShadow = '0 1px 2px #000';
                     imgWrap.appendChild(tag);
                     imgWrap.addEventListener('click', async () => {
                         const rec = await getHistoryItem(item.id);
@@ -3022,7 +3094,7 @@
         // adds a result slot on top of the output stack, and runs independently.
 
         let activeGenerations = 0;
-        const APP_BUILD = 'b69';
+        const APP_BUILD = 'b70';
         diag.session.build = APP_BUILD;
         diag.saveSession();
         function updateGlobalStatus() {
