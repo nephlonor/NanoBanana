@@ -3,7 +3,13 @@ STATUS: DONE
 PUSH: ja
 
 # Ziel
-Meta Muse Video 2 (fal.ai) ersetzt den alten Knopf "OMNI (old)". Omni 1.1 bleibt unverändert (b66). Preis auf dem Generate-Knopf (b67). Muse-Referenzbilder max. 4096 px (b68). Wiederholung bei Meta-Ausfällen (b69). Video-Thumbnails in der History (b70).
+Meta Muse Video 2 (fal.ai) ersetzt den alten Knopf "OMNI (old)". Omni 1.1 bleibt unverändert (b66). Preis auf dem Generate-Knopf (b67). Muse-Referenzbilder max. 4096 px (b68). Wiederholung bei Meta-Ausfällen (b69). Video-Thumbnails in der History (b70). Muse-Videos komprimiert + fal-Upload (b71).
+
+# Erledigt (b71)
+- Rückmeldung: "Load failed … ~27.1 MB" bei Video-Referenz. Ursache: Clip als base64 im JSON.
+- `museCompressVideo`: Video-Referenzen (nur Muse) werden auf dem Gerät neu kodiert, wenn lange Kante > 1280, Bitrate > ~4 Mbit/s, kein MP4/MOV oder > 30 s: Canvas + MediaRecorder, H.264 (MP4), 2.5 Mbit/s, Ton über WebAudio. Nur H.264-Recorder (Chromium-"video/mp4" kann VP9 sein → dann kein Re-Encode). Verweigert iOS unstummes Abspielen ohne Tipp → Bild ohne Ton. Echtzeit: Dauer = Cliplänge, App muss offen bleiben (Status zeigt %).
+- `falUpload`: alle Muse-Referenzen (Bilder und Videos) gehen in den fal-Speicher (`rest.fal.ai/storage/upload/initiate?storage_type=fal-cdn-v3` → PUT `upload_url` → `file_url`, wie @fal-ai/client 1.11). Anfrage trägt nur URLs. Scheitert der Upload: inline (komprimiert); > 20 MB → klare Meldung.
+- Test (Chromium): 1080p/20 Mbit/s 6 s, 14.4 MB → 0.8 MB, 1280×720 H.264 + Ton; Upload-Fallback ok; Diag `muse-video`, `muse-upload`.
 
 # Erledigt (b70)
 - History: Videos zeigen ein Standbild (bei ~1/3 der Länge, max. 1 s; JPEG, lange Kante 768) mit rundem Play-Knopf. `makeVideoThumb` beim Speichern (`addToHistory`); ältere Videos ohne Thumbnail werden im Hintergrund nachgezogen (`backfillThumbs`, eines nach dem anderen). Ohne dekodierbares Bild (Timeout 12 s) bleibt die bisherige Kachel.
@@ -32,5 +38,5 @@ Meta Muse Video 2 (fal.ai) ersetzt den alten Knopf "OMNI (old)". Omni 1.1 bleibt
 
 # Offen
 - Nicht gegen echtes fal getestet (kein Key in der Session). Bei Fehlern: Meldung im Slot zeigt fal `detail`.
-- Grosse Video-Referenzen als data:-URI: falls fal ablehnt, Upload über fal storage nachrüsten.
+- Kompression auf dem iPhone und fal-Upload live ungetestet (CORS der `upload_url` nicht prüfbar ohne Key). Bei Problemen Diag `muse-video`/`muse-upload` ansehen.
 - Ob 10 s+ mit Wiederholung durchkommt, live ungeprüft. Falls lange Clips dauerhaft scheitern: Problem bei Meta/fal, nicht in der App (Diag `muse-retry` zeigt Typ).
