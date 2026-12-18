@@ -3022,7 +3022,7 @@
         // adds a result slot on top of the output stack, and runs independently.
 
         let activeGenerations = 0;
-        const APP_BUILD = 'b68';
+        const APP_BUILD = 'b69';
         diag.session.build = APP_BUILD;
         diag.saveSession();
         function updateGlobalStatus() {
@@ -3924,7 +3924,11 @@
             const d = data && data.detail;
             if (typeof d === 'string') return d;
             if (Array.isArray(d) && d.length) {
-                return d.map(x => (x && x.msg) ? `${(x.loc || []).filter(l => l !== 'body').join('.')}: ${x.msg}` : JSON.stringify(x)).join(' · ').slice(0, 300);
+                return d.map(x => {
+                    if (!x || !x.msg) return JSON.stringify(x);
+                    const loc = (x.loc || []).filter(l => l !== 'body').join('.');
+                    return loc ? `${loc}: ${x.msg}` : x.msg;
+                }).join(' · ').slice(0, 300);
             }
             return httpErrorMessage(status, text, data);
         }
@@ -3936,9 +3940,32 @@
             if (!resp.ok) {
                 const e = new Error(falErrorMessage(resp.status, text, data));
                 e.httpStatus = resp.status;
+                e.falType = falErrorType(data) || resp.headers.get('X-Fal-Error-Type') || null;
                 throw e;
             }
             return data;
+        }
+        // Machine-readable error type: model errors carry it per item in
+        // detail[], request errors as error_type.
+        function falErrorType(data) {
+            if (!data) return null;
+            if (Array.isArray(data.detail) && data.detail[0] && data.detail[0].type) return data.detail[0].type;
+            return data.error_type || null;
+        }
+        // Server-side failures fal documents as transient (and doesn't bill:
+        // 5xx are free). "downstream_service_unavailable" is Meta's backend
+        // behind fal not answering — seen on 10 s / 20 s clips while 5 s
+        // went through — so these are resubmitted a few times.
+        const FAL_RETRY_TYPES = ['downstream_service_unavailable', 'downstream_service_error', 'generation_timeout',
+            'internal_server_error', 'request_timeout', 'startup_timeout', 'runner_scheduling_failure',
+            'runner_connection_timeout', 'runner_disconnected', 'runner_connection_refused',
+            'runner_connection_error', 'runner_incomplete_response', 'runner_server_error', 'internal_error'];
+        const MUSE2_ATTEMPTS = 3;
+        function isFalRetryable(e) {
+            if (!e) return false;
+            if (e.falType) return FAL_RETRY_TYPES.includes(e.falType);
+            if (e.httpStatus) return e.httpStatus >= 500;
+            return /downstream service|service unavailable|generation timeout|HTTP 50[0234]/i.test(e.message || '');
         }
 
         // The endpoint follows the references: none → text, one image →
@@ -4026,7 +4053,7 @@
                 const st = await falGet(job.statusUrl);
                 const s = st && st.status;
                 if (s === 'COMPLETED') {
-                    if (st.error) { const e = new Error(`${MUSE2_LABEL}: ${st.error}`); e.falFailed = true; throw e; }
+                    if (st.error) { const e = new Error(`${MUSE2_LABEL}: ${st.error}`); e.falFailed = true; e.falType = st.error_type || null; throw e; }
                     break;
                 }
                 const secs = Math.floor((Date.now() - startMs) / 1000);
@@ -4053,46 +4080,80 @@
             }
             const body = buildMuseBody(task, prompt, opts);
             const approxMb = Math.round(JSON.stringify(body).length / 1048576 * 10) / 10;
-            slot.setStatus(`Submitting to ${MUSE2_LABEL} (${task})…`);
-            let sub;
-            try {
-                sub = await swPost(`${FAL_QUEUE}/${MUSE2_APP}/${task}`, falHeaders(true), body, null);
-            } catch (err) {
-                const m = (err && err.message) || 'failed';
-                if (/HTTP 401|HTTP 403|authenticat|unauthori/i.test(m)) throw new Error('fal.ai rejected the API key — check it in the panel ("fal.ai key"), then Retry.');
-                const isNet = /load failed|network|failed to fetch/i.test(m);
-                const sizeHint = (isNet && approxMb >= 8) ? ` Request is large (~${approxMb} MB) — use a shorter reference clip.` : '';
-                let detail = m;
-                const j = m.indexOf('{');
-                if (j >= 0) { try { detail = falErrorMessage(0, '', JSON.parse(m.slice(j))); } catch (_) {} }
-                throw new Error(`${MUSE2_LABEL}: ${detail}${sizeHint}`);
-            }
-            if (!sub || !sub.request_id) {
-                console.error('Unexpected fal submit response:', sub);
-                throw new Error(`${MUSE2_LABEL}: unexpected response (no request_id)`);
-            }
-            const id = sub.request_id;
             const ref = opts.uploads[0];
             const ratio = body.aspect_ratio || ((ref && ref.w && ref.h) ? nearestVideoAspect(ref.w / ref.h, 'MUSE2') : '—');
             const cost = priceForOmni('MUSE2', null, body.duration);
-            const job = {
-                id, provider: 'fal', task,
-                statusUrl: sub.status_url || `${FAL_QUEUE}/${MUSE2_APP}/requests/${id}/status`,
-                responseUrl: sub.response_url || `${FAL_QUEUE}/${MUSE2_APP}/requests/${id}`,
-                prompt, model: MUSE2_LABEL, res: '720p', ratio, cost, created: Date.now()
+
+            const submit = async () => {
+                let sub;
+                try {
+                    sub = await swPost(`${FAL_QUEUE}/${MUSE2_APP}/${task}`, falHeaders(true), body, null);
+                } catch (err) {
+                    const m = (err && err.message) || 'failed';
+                    if (/HTTP 401|HTTP 403|authenticat|unauthori/i.test(m)) throw new Error('fal.ai rejected the API key — check it in the panel ("fal.ai key"), then Retry.');
+                    const isNet = /load failed|network|failed to fetch/i.test(m);
+                    const sizeHint = (isNet && approxMb >= 8) ? ` Request is large (~${approxMb} MB) — use a shorter reference clip.` : '';
+                    let detail = m, type = null;
+                    const j = m.indexOf('{');
+                    if (j >= 0) { try { const d = JSON.parse(m.slice(j)); detail = falErrorMessage(0, '', d); type = falErrorType(d); } catch (_) {} }
+                    const e = new Error(`${MUSE2_LABEL}: ${detail}${sizeHint}`);
+                    e.falType = type;
+                    const st = (m.match(/HTTP (\d{3})/) || [])[1];
+                    if (st) e.httpStatus = parseInt(st, 10);
+                    throw e;
+                }
+                if (!sub || !sub.request_id) {
+                    console.error('Unexpected fal submit response:', sub);
+                    throw new Error(`${MUSE2_LABEL}: unexpected response (no request_id)`);
+                }
+                return sub;
             };
-            activeJobIds.add(id);
-            await saveJob(job);
-            let dataUrl;
-            try {
-                slot.setStatus(`Rendering (${MUSE2_LABEL})… — safe to leave, recoverable`);
-                dataUrl = await falPollToResult(job, (t) => slot.setStatus(t), Date.now());
-                await deleteJob(id);
-            } catch (e) {
-                if (e.falFailed) await deleteJob(id);
-                throw e;
-            } finally {
-                activeJobIds.delete(id);
+
+            let dataUrl, lastErr = null;
+            for (let attempt = 1; attempt <= MUSE2_ATTEMPTS; attempt++) {
+                slot.setStatus(attempt === 1 ? `Submitting to ${MUSE2_LABEL} (${task})…` : `Meta's server was unavailable — try ${attempt}/${MUSE2_ATTEMPTS}…`);
+                let sub;
+                try {
+                    sub = await submit();
+                } catch (e) {
+                    if (!isFalRetryable(e) || attempt === MUSE2_ATTEMPTS) { lastErr = e; break; }
+                    lastErr = e;
+                    diag.log('muse-retry', { attempt, type: e.falType || null, stage: 'submit', msg: String(e.message).slice(0, 120) });
+                    await sleep(10000 * attempt);
+                    continue;
+                }
+                const id = sub.request_id;
+                const job = {
+                    id, provider: 'fal', task,
+                    statusUrl: sub.status_url || `${FAL_QUEUE}/${MUSE2_APP}/requests/${id}/status`,
+                    responseUrl: sub.response_url || `${FAL_QUEUE}/${MUSE2_APP}/requests/${id}`,
+                    prompt, model: MUSE2_LABEL, res: '720p', ratio, cost, created: Date.now()
+                };
+                activeJobIds.add(id);
+                await saveJob(job);
+                try {
+                    slot.setStatus(`Rendering (${MUSE2_LABEL})… — safe to leave, recoverable`);
+                    dataUrl = await falPollToResult(job, (t) => slot.setStatus(attempt > 1 ? `${t} (try ${attempt}/${MUSE2_ATTEMPTS})` : t), Date.now());
+                    await deleteJob(id);
+                    lastErr = null;
+                    break;
+                } catch (e) {
+                    if (e.falFailed) await deleteJob(id);
+                    lastErr = e;
+                    if (!(e.falFailed && isFalRetryable(e)) || attempt === MUSE2_ATTEMPTS) break;
+                    diag.log('muse-retry', { attempt, type: e.falType || null, stage: 'render', msg: String(e.message).slice(0, 120) });
+                    slot.setStatus(`Meta's server was unavailable — retrying in ${10 * attempt}s…`);
+                    await sleep(10000 * attempt);
+                } finally {
+                    activeJobIds.delete(id);
+                }
+            }
+            if (lastErr) {
+                if (isFalRetryable(lastErr)) {
+                    const m = lastErr.message.startsWith(MUSE2_LABEL) ? lastErr.message : `${MUSE2_LABEL}: ${lastErr.message}`;
+                    throw new Error(`${m} — Meta's video service behind fal did not deliver (${MUSE2_ATTEMPTS} tries, not billed by fal). Try again later, or a shorter clip.`);
+                }
+                throw lastErr;
             }
             return { type: 'video', dataUrl, model: MUSE2_LABEL, res: '720p', ratio, cost };
         }

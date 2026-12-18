@@ -3,7 +3,12 @@ STATUS: DONE
 PUSH: ja
 
 # Ziel
-Meta Muse Video 2 (fal.ai) ersetzt den alten Knopf "OMNI (old)". Omni 1.1 bleibt unverändert (b66). Preis auf dem Generate-Knopf (b67). Muse-Referenzbilder max. 4096 px (b68).
+Meta Muse Video 2 (fal.ai) ersetzt den alten Knopf "OMNI (old)". Omni 1.1 bleibt unverändert (b66). Preis auf dem Generate-Knopf (b67). Muse-Referenzbilder max. 4096 px (b68). Wiederholung bei Meta-Ausfällen (b69).
+
+# Erledigt (b69)
+- Rückmeldung: 5 s klappt live, 10 s/20 s enden mit "Downstream service unavailable". Laut fal-Doku `downstream_service_unavailable` (HTTP 500): Partner-Backend (Meta) nicht erreichbar; 5xx werden von fal nicht verrechnet.
+- `generateMuse` schickt bei vorübergehenden fal-Fehlern (`FAL_RETRY_TYPES`, sonst 5xx) bis zu 3 Mal neu (Pause 10 s, 20 s), Status "try n/3", Diag `muse-retry`. Danach klare Meldung (nicht verrechnet, später/kürzer versuchen). Fehlertyp aus `detail[].type` bzw. `error_type`/`X-Fal-Error-Type`.
+- Preis bestätigt: fal-Modellseite nennt $0.08/s (5 s = $0.40).
 
 # Erledigt (b68)
 - Muse 2: Referenzbilder über 4096 px (Breite oder Höhe) werden vor dem Senden verkleinert (`museFitImage`, Seitenverhältnis bleibt, JPEG q92 bzw. PNG bei Transparenz). Nur für die Anfrage; das Upload-Original bleibt. Omni/Bilder unberührt. Diag: `muse-fit`.
@@ -24,4 +29,4 @@ Meta Muse Video 2 (fal.ai) ersetzt den alten Knopf "OMNI (old)". Omni 1.1 bleibt
 # Offen
 - Nicht gegen echtes fal getestet (kein Key in der Session). Bei Fehlern: Meldung im Slot zeigt fal `detail`.
 - Grosse Video-Referenzen als data:-URI: falls fal ablehnt, Upload über fal storage nachrüsten.
-- Preis nach dem ersten echten Lauf im fal-Dashboard prüfen.
+- Ob 10 s+ mit Wiederholung durchkommt, live ungeprüft. Falls lange Clips dauerhaft scheitern: Problem bei Meta/fal, nicht in der App (Diag `muse-retry` zeigt Typ).
