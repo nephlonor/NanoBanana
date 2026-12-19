@@ -3,7 +3,12 @@ STATUS: DONE
 PUSH: ja
 
 # Ziel
-Meta Muse Video 2 (fal.ai) ersetzt den alten Knopf "OMNI (old)". Omni 1.1 bleibt unverändert (b66). Preis auf dem Generate-Knopf (b67). Muse-Referenzbilder max. 4096 px (b68). Wiederholung bei Meta-Ausfällen (b69). Video-Thumbnails in der History (b70). Muse-Videos komprimiert + fal-Upload (b71).
+Meta Muse Video 2 (fal.ai) ersetzt den alten Knopf "OMNI (old)". Omni 1.1 bleibt unverändert (b66). Preis auf dem Generate-Knopf (b67). Muse-Referenzbilder max. 4096 px (b68). Wiederholung bei Meta-Ausfällen (b69). Video-Thumbnails in der History (b70). Muse-Videos komprimiert + fal-Upload (b71). Kompression schon beim Hinzufügen (b72).
+
+# Erledigt (b72)
+- b71-Deploy war an einer GitHub-Störung gescheitert ("Fetching artifact metadata failed"); Re-run scheitert dann an doppeltem Artefakt → neuen Lauf per `workflow_dispatch` starten.
+- Video-Referenzen werden direkt beim Hinzufügen (auch aus Entwurf wiederhergestellte) im Hintergrund komprimiert, eines nach dem anderen (`museStartCompress`, Cache `museCompressCache` nach Upload-ID). Kachel zeigt "compressing n%" → "✓ 720p · x MB". Generate nimmt das Ergebnis, wartet auf eine laufende Kompression, wiederholt eine fehlgeschlagene. Original bleibt für Omni.
+- Abgebrochene Aufnahme (App im Hintergrund) gilt als Fehler statt halbem Clip; beim Zurückkehren läuft die Wiedergabe weiter.
 
 # Erledigt (b71)
 - Rückmeldung: "Load failed … ~27.1 MB" bei Video-Referenz. Ursache: Clip als base64 im JSON.
