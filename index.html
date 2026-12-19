@@ -3104,7 +3104,7 @@
         // adds a result slot on top of the output stack, and runs independently.
 
         let activeGenerations = 0;
-        const APP_BUILD = 'b73';
+        const APP_BUILD = 'b74';
         diag.session.build = APP_BUILD;
         diag.saveSession();
         function updateGlobalStatus() {
@@ -3732,12 +3732,20 @@
                 push(data.incomplete_details && (data.incomplete_details.reason || data.incomplete_details.message));
                 push(data.incomplete_reason);
                 const steps = Array.isArray(data.steps) ? data.steps : [];
+                // Only model output: the user_input step holds the prompt,
+                // which was being shown back as the "reason".
                 for (let i = steps.length - 1; i >= 0; i--) {
-                    const c = steps[i] && steps[i].content;
+                    const st = steps[i];
+                    if (!st || st.type === 'user_input' || st.role === 'user') continue;
+                    const c = st.content;
                     if (Array.isArray(c)) for (const part of c) push(part && part.text);
                 }
                 push(data.blocked_reason || (data.safety && JSON.stringify(data.safety)));
             }
+            try {
+                const slim = JSON.stringify(data, (k, v) => (typeof v === 'string' && v.length > 200) ? v.slice(0, 60) + '…' : v);
+                diag.log('omni-failed', { status, data: (slim || '').slice(0, 1500) });
+            } catch (_) {}
             const detail = bits.length ? ': ' + bits.join(' · ').slice(0, 300) : '';
             if (!detail && status === 'failed') {
                 return 'Generation failed (Google gave no reason — usually a safety/policy block or a transient error). Try again, or reword the prompt / change the reference.';
@@ -3964,7 +3972,7 @@
                     // Google's likeness/safety policy (video-to-video of a
                     // person). Name it so it isn't a mystery.
                     if (hasVideoRef && /generation failed|failed|blocked|safety|policy/i.test(e.message || '')) {
-                        throw new Error(`${e.message} — a video reference with a person is usually blocked by Google's likeness/safety policy for video-to-video edits. Try a text prompt or an image reference instead.`);
+                        throw new Error(`${e.message} — with a video reference, the usual cause is Google's likeness/safety policy: any person in the clip (even just a hand) can block a video-to-video edit. Try a clip without people, or an image reference.`);
                     }
                     throw e;
                 } finally {
@@ -4009,7 +4017,9 @@
                 return d.map(x => {
                     if (!x || !x.msg) return JSON.stringify(x);
                     const loc = (x.loc || []).filter(l => l !== 'body').join('.');
-                    return loc ? `${loc}: ${x.msg}` : x.msg;
+                    const type = x.type ? ` [${x.type}]` : '';
+                    const ctx = x.ctx ? ` ${JSON.stringify(x.ctx).slice(0, 120)}` : '';
+                    return `${loc ? loc + ': ' : ''}${x.msg}${type}${ctx}`;
                 }).join(' · ').slice(0, 300);
             }
             return httpErrorMessage(status, text, data);
@@ -4266,12 +4276,12 @@
         // Compress the clips, then upload every reference. Each upload
         // returns with `remote` set; one that fails keeps its inline data
         // (fine for images, and the size check below catches big ones).
-        async function musePrepareMedia(uploads, slot) {
+        async function musePrepareMedia(uploads, slot, original) {
             const out = [];
             const vids = uploads.filter(m => m.isVideo).length;
             let vi = 0;
             for (const m of uploads) {
-                if (!m.isVideo) { out.push(m); continue; }
+                if (!m.isVideo || original) { out.push(m); continue; }
                 vi++;
                 const tag = vids > 1 ? ` ${vi}/${vids}` : '';
                 slot.setStatus(`Compressing video${tag}… keep the app open`);
@@ -4402,13 +4412,36 @@
             return falVideoToDataUrl(result);
         }
 
+        // Meta turned down some edits with a bare "could not be processed —
+        // check the prompt and inputs". If the clip sent was our
+        // re-encode, try once more with the original file before giving up.
+        function isMuseInputRejection(e) {
+            if (!e || e.museBlocked || isFalRetryable(e)) return false;
+            if (e.httpStatus && e.httpStatus >= 400 && e.httpStatus < 500 && ![401, 403, 429].includes(e.httpStatus)) return true;
+            return /could not be processed|check the prompt and inputs|invalid|unsupported|decod|no_media_generated/i.test(e.message || '');
+        }
         async function generateMuse(prompt, opts, slot) {
+            try {
+                return await generateMuseOnce(prompt, opts, slot, false);
+            } catch (e) {
+                if (!(e.museCompressed && isMuseInputRejection(e))) throw e;
+                diag.log('muse-original', { msg: String(e.message).slice(0, 160) });
+                slot.setStatus('Meta rejected the compressed clip — trying the original file…');
+                try {
+                    return await generateMuseOnce(prompt, opts, slot, true);
+                } catch (e2) {
+                    throw new Error(`${e2.message} (also failed with the compressed clip: ${String(e.message).replace(MUSE2_LABEL + ': ', '').slice(0, 120)})`);
+                }
+            }
+        }
+        async function generateMuseOnce(prompt, opts, slot, original) {
             const task = museTaskFor(opts.uploads, opts.videoTask);
             if (opts.uploads.some(m => !m.isVideo)) {
                 slot.setStatus('Preparing reference images…');
                 opts = { ...opts, uploads: await Promise.all(opts.uploads.map(museFitImage)) };
             }
-            if (opts.uploads.length) opts = { ...opts, uploads: await musePrepareMedia(opts.uploads, slot) };
+            if (opts.uploads.length) opts = { ...opts, uploads: await musePrepareMedia(opts.uploads, slot, original) };
+            const usedCompressed = opts.uploads.some(m => m.isVideo && m.blob);
             const body = buildMuseBody(task, prompt, opts);
             const approxMb = Math.round(JSON.stringify(body).length / 1048576 * 10) / 10;
             if (approxMb > 20) throw new Error(`${MUSE2_LABEL}: upload to fal storage failed and the references are too large to send inline (~${approxMb} MB). Check the connection and Retry.`);
@@ -4488,8 +4521,12 @@
                 if (lastErr.falType === 'content_policy_violation' || /content[_ ]policy|moderat|safety|not allowed|violat/i.test(lastErr.message || '')) {
                     const cats = lastErr.falDetail && Array.isArray(lastErr.falDetail.categories) && lastErr.falDetail.categories.length ? ` (flagged: ${lastErr.falDetail.categories.join(', ')})` : '';
                     diag.log('muse-blocked', { task, type: lastErr.falType || null, cats: cats || null, msg: String(lastErr.message).slice(0, 160) });
-                    throw new Error(`${MUSE2_LABEL}: blocked by Meta's content filter${cats}. It runs on Meta's side and can't be switched off through the API. Named characters, shows, brands and real people are the usual trigger — describe the look instead (e.g. "a boxy silver retro robot with round eyes and an antenna"). Raw: ${lastErr.message.replace(MUSE2_LABEL + ': ', '').slice(0, 160)}`);
+                    const be = new Error(`${MUSE2_LABEL}: blocked by Meta's content filter${cats}. It runs on Meta's side and can't be switched off through the API. Named characters, shows, brands and real people are the usual trigger — describe the look instead (e.g. "a boxy silver retro robot with round eyes and an antenna"). Raw: ${lastErr.message.replace(MUSE2_LABEL + ': ', '').slice(0, 160)}`);
+                    be.museBlocked = true;
+                    throw be;
                 }
+                diag.log('muse-failed', { task, original: !!original, compressed: usedCompressed, type: lastErr.falType || null, status: lastErr.httpStatus || null, detail: lastErr.falDetail ? JSON.stringify(lastErr.falDetail).slice(0, 600) : null, msg: String(lastErr.message).slice(0, 200) });
+                lastErr.museCompressed = usedCompressed;
                 throw lastErr;
             }
             return { type: 'video', dataUrl, model: MUSE2_LABEL, res: '720p', ratio, cost };
