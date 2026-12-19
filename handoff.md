@@ -3,7 +3,14 @@ STATUS: DONE
 PUSH: ja
 
 # Ziel
-Meta Muse Video 2 (fal.ai) ersetzt den alten Knopf "OMNI (old)". Omni 1.1 bleibt unverändert (b66). Preis auf dem Generate-Knopf (b67). Muse-Referenzbilder max. 4096 px (b68). Wiederholung bei Meta-Ausfällen (b69). Video-Thumbnails in der History (b70). Muse-Videos komprimiert + fal-Upload (b71). Kompression schon beim Hinzufügen (b72).
+Meta Muse Video 2 (fal.ai) ersetzt den alten Knopf "OMNI (old)". Omni 1.1 bleibt unverändert (b66). Preis auf dem Generate-Knopf (b67). Muse-Referenzbilder max. 4096 px (b68). Wiederholung bei Meta-Ausfällen (b69). Video-Thumbnails in der History (b70). Muse-Videos komprimiert + fal-Upload (b71). Kompression schon beim Hinzufügen (b72). Video-Edits: Eingaben benennen, klare Filter-Meldung (b73).
+
+# Erledigt (b73)
+- Rückmeldung: Video-Edits ("add this 90's tv show robot to this video") werden alle abgelehnt; genauer Fehlertext nicht bekannt.
+- Muse-Schema (alle Endpunkte) hat keinen Safety-/Moderations-Parameter; der Filter läuft bei Meta und ist per API nicht abschaltbar. Die App sendet nichts dazu.
+- Prompt ohne @-Bezug bekommt vorn die Zuordnung ("@Video1 is the video to edit; @Image1 is the reference image …"), wie es das Schema verlangt.
+- Clip-Prüfung vorab: jeder Clip ≥ 4 s, Edit-Summe ≤ 30 s (Dauer aus den Metadaten beim Hinzufügen, nach Kompression max. 30 s).
+- `content_policy_violation` → Meldung mit Kategorien, Hinweis auf benannte Figuren/Serien/Marken/Personen; Diag `muse-blocked`.
 
 # Erledigt (b72)
 - b71-Deploy war an einer GitHub-Störung gescheitert ("Fetching artifact metadata failed"); Re-run scheitert dann an doppeltem Artefakt → neuen Lauf per `workflow_dispatch` starten.

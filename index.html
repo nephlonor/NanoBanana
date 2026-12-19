@@ -1965,9 +1965,10 @@
                 reader.onload = (ev) => {
                     const url = ev.target.result;
                     const isFirst = uploadedImages.length === 0;
-                    const push = (w, h) => {
+                    const push = (w, h, dur) => {
                         const id = Date.now() + Math.random();
                         const item = { id, data: url.split(',')[1], mime: file.type, url, isVideo, w: w || 0, h: h || 0 };
+                        if (isVideo && Number.isFinite(dur) && dur > 0) item.dur = dur;
                         uploadedImages.push(item);
                         if (isVideo) museStartCompress(item);
                         if (isFirst && w && h) {
@@ -1979,7 +1980,7 @@
                     };
                     if (isVideo) {
                         const v = document.createElement('video');
-                        v.onloadedmetadata = () => push(v.videoWidth, v.videoHeight);
+                        v.onloadedmetadata = () => push(v.videoWidth, v.videoHeight, v.duration);
                         v.onerror = () => push();
                         v.src = url;
                     } else {
@@ -3103,7 +3104,7 @@
         // adds a result slot on top of the output stack, and runs independently.
 
         let activeGenerations = 0;
-        const APP_BUILD = 'b72';
+        const APP_BUILD = 'b73';
         diag.session.build = APP_BUILD;
         diag.saveSession();
         function updateGlobalStatus() {
@@ -3319,7 +3320,7 @@
                 videoRes: document.getElementById('videoResSelect').value || '720p',
                 videoDuration: parseInt(document.getElementById('videoDurSelect').value, 10) || 5,
                 videoTask: document.getElementById('videoTaskSelect').value || 'edit',
-                uploads: uploadedImages.map(m => ({ id: m.id, data: m.data, mime: m.mime, isVideo: m.isVideo, w: m.w, h: m.h }))
+                uploads: uploadedImages.map(m => ({ id: m.id, data: m.data, mime: m.mime, isVideo: m.isVideo, w: m.w, h: m.h, dur: m.dur }))
             };
             if (currentMode === 'INPAINT' && inpaintBaseUrl) {
                 // Snapshot base, marked copy, mask and feather at press time so
@@ -4022,6 +4023,7 @@
                 const e = new Error(falErrorMessage(resp.status, text, data));
                 e.httpStatus = resp.status;
                 e.falType = falErrorType(data) || resp.headers.get('X-Fal-Error-Type') || null;
+                e.falDetail = data && Array.isArray(data.detail) ? data.detail[0] : null;
                 throw e;
             }
             return data;
@@ -4192,7 +4194,7 @@
                 const out = new Blob(chunks, { type: recMime.split(';')[0] });
                 diag.log('muse-video', { from: `${w0}x${h0}`, to: `${w}x${h}`, s: +dur.toFixed(1), mbIn: +(blob.size / 1048576).toFixed(1), mbOut: +(out.size / 1048576).toFixed(1), audio: withAudio });
                 if (out.size < 20000 || out.size >= blob.size) return null;
-                return { blob: out, mime: out.type, w, h };
+                return { blob: out, mime: out.type, w, h, dur };
             } finally {
                 if (raf && v.cancelVideoFrameCallback) { try { v.cancelVideoFrameCallback(raf); } catch (_) {} }
                 try { if (ctxNode) ctxNode.disconnect(); } catch (_) {}
@@ -4280,7 +4282,7 @@
                         ? `Compressing video${tag}… ${Math.round(pre.progress * 100)}% — keep the app open`
                         : `Waiting for video compression${tag}…`), 500);
                     try { c = await pre.promise; } finally { clearInterval(tick); }
-                    if (pre.state !== 'fail') { out.push(c ? { ...m, blob: c.blob, mime: c.mime, w: c.w, h: c.h } : m); continue; }
+                    if (pre.state !== 'fail') { out.push(c ? { ...m, blob: c.blob, mime: c.mime, w: c.w, h: c.h, dur: c.dur || m.dur } : m); continue; }
                 }
                 try {
                     c = await museCompressVideo(m, (f) => slot.setStatus(`Compressing video${tag}… ${Math.round(f * 100)}% — keep the app open`));
@@ -4288,7 +4290,7 @@
                     console.warn('muse video compression failed:', e);
                     diag.log('muse-video', { error: String(e && e.message || e).slice(0, 120) });
                 }
-                out.push(c ? { ...m, blob: c.blob, mime: c.mime, w: c.w, h: c.h } : m);
+                out.push(c ? { ...m, blob: c.blob, mime: c.mime, w: c.w, h: c.h, dur: c.dur || m.dur } : m);
             }
             for (let i = 0; i < out.length; i++) {
                 const m = out[i];
@@ -4318,6 +4320,25 @@
             if (imgs.length > 20) throw new Error('Muse 2 takes at most 20 reference images.');
             if (vids.length > (task === 'continue-video' ? 1 : 5)) throw new Error(task === 'continue-video' ? 'Continue takes one video.' : 'Muse 2 takes at most 5 videos.');
             const duration = Math.min(30, Math.max(4, parseInt(opts.videoDuration, 10) || 5));
+            // Muse refuses clips under 4 s, and more than 30 s in total for
+            // an edit. Say so here instead of a bare validation error.
+            const vidMeta = opts.uploads.filter(m => m.isVideo);
+            vidMeta.forEach((m, i) => {
+                if (m.dur && m.dur < 3.95) throw new Error(`${MUSE2_LABEL}: video ${i + 1} is ${m.dur.toFixed(1)} s — Muse needs at least 4 s per clip.`);
+            });
+            const totalDur = vidMeta.reduce((a, m) => a + (m.dur || 0), 0);
+            if (task === 'video-to-video' && totalDur > 30.5) throw new Error(`${MUSE2_LABEL}: the clips add up to ${totalDur.toFixed(1)} s — an edit takes at most 30 s in total. Trim them first.`);
+            // The model names its inputs @Video1, @Image1, … — a prompt that
+            // doesn't (e.g. "add this robot to this video") leaves it
+            // guessing which upload is which, so say it up front.
+            if (!/@(video|image)\d/i.test(prompt)) {
+                const nV = vids.length, nI = task === 'image-to-video' ? 0 : imgs.length;
+                const list = (tag, n) => Array.from({ length: n }, (_, i) => `@${tag}${i + 1}`).join(', ');
+                const bits = [];
+                if (nV) bits.push(task === 'continue-video' ? `@Video1 is the clip to continue` : (nV === 1 ? '@Video1 is the video to edit' : `${list('Video', nV)} are the videos (edit @Video1)`));
+                if (nI) bits.push(nI === 1 ? '@Image1 is the reference image (the object or character to use)' : `${list('Image', nI)} are the reference images`);
+                if (bits.length) prompt = `${bits.join('; ')}. ${prompt}`;
+            }
             const body = { prompt, duration, resolution: '720p' };
             // With a first frame or a clip, the model picks the ratio
             // closest to it; otherwise send the chosen one.
@@ -4362,7 +4383,7 @@
                 const st = await falGet(job.statusUrl);
                 const s = st && st.status;
                 if (s === 'COMPLETED') {
-                    if (st.error) { const e = new Error(`${MUSE2_LABEL}: ${st.error}`); e.falFailed = true; e.falType = st.error_type || null; throw e; }
+                    if (st.error) { const e = new Error(`${MUSE2_LABEL}: ${st.error}`); e.falFailed = true; e.falType = st.error_type || null; e.falDetail = st.error_detail || null; throw e; }
                     break;
                 }
                 const secs = Math.floor((Date.now() - startMs) / 1000);
@@ -4463,6 +4484,11 @@
                 if (isFalRetryable(lastErr)) {
                     const m = lastErr.message.startsWith(MUSE2_LABEL) ? lastErr.message : `${MUSE2_LABEL}: ${lastErr.message}`;
                     throw new Error(`${m} — Meta's video service behind fal did not deliver (${MUSE2_ATTEMPTS} tries, not billed by fal). Try again later, or a shorter clip.`);
+                }
+                if (lastErr.falType === 'content_policy_violation' || /content[_ ]policy|moderat|safety|not allowed|violat/i.test(lastErr.message || '')) {
+                    const cats = lastErr.falDetail && Array.isArray(lastErr.falDetail.categories) && lastErr.falDetail.categories.length ? ` (flagged: ${lastErr.falDetail.categories.join(', ')})` : '';
+                    diag.log('muse-blocked', { task, type: lastErr.falType || null, cats: cats || null, msg: String(lastErr.message).slice(0, 160) });
+                    throw new Error(`${MUSE2_LABEL}: blocked by Meta's content filter${cats}. It runs on Meta's side and can't be switched off through the API. Named characters, shows, brands and real people are the usual trigger — describe the look instead (e.g. "a boxy silver retro robot with round eyes and an antenna"). Raw: ${lastErr.message.replace(MUSE2_LABEL + ': ', '').slice(0, 160)}`);
                 }
                 throw lastErr;
             }
