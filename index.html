@@ -3104,7 +3104,7 @@
         // adds a result slot on top of the output stack, and runs independently.
 
         let activeGenerations = 0;
-        const APP_BUILD = 'b77';
+        const APP_BUILD = 'b78';
         diag.session.build = APP_BUILD;
         diag.saveSession();
         function updateGlobalStatus() {
@@ -4219,27 +4219,11 @@
                 };
             }
             const output = new MB.Output({ format: new MB.Mp4OutputFormat({ fastStart: 'in-memory' }), target: new MB.BufferTarget() });
+            // Padded clips go without sound: a re-encoded, silence-padded
+            // sound track made Meta answer "[value_error]" (b77), and a
+            // copied one stays shorter than the picture ("3.96 s").
+            if (target > end + 0.01) dropAudio = true;
             const audio = dropAudio ? { discard: true } : { codec: 'aac', bitrate: 128000 };
-            const at = dropAudio ? null : await input.getPrimaryAudioTrack();
-            if (at && target > end + 0.01) {
-                // Pad the sound with silence to the same length as the picture
-                // (copying it would leave it at the original length).
-                const audioEnd = Math.min(await at.computeDuration(), end);
-                let audioPadded = false;
-                audio.forceTranscode = true;
-                audio.process = (sample) => {
-                    if (audioPadded || sample.timestamp + sample.duration < audioEnd - 0.03) return sample;
-                    audioPadded = true;
-                    const from = sample.timestamp + sample.duration;
-                    const n = Math.round((target - from) * sample.sampleRate);
-                    if (n <= 0) return sample;
-                    const silence = new MB.AudioSample({
-                        data: new Float32Array(n * sample.numberOfChannels), format: 'f32',
-                        numberOfChannels: sample.numberOfChannels, sampleRate: sample.sampleRate, timestamp: from
-                    });
-                    return [sample, silence];
-                };
-            }
             const opts = { input, output, video, audio, showWarnings: false };
             if (srcDur > MUSE2_VIDEO_MAX_S + 0.01) opts.trim = { start: 0, end: MUSE2_VIDEO_MAX_S };
             const conv = await MB.Conversion.init(opts);
@@ -4296,7 +4280,7 @@
                 // Sound: route the clip through WebAudio into the recording
                 // (not to the speaker). Needs the clip to play unmuted.
                 let withAudio = false;
-                try {
+                if (pad <= 0) try {
                     if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
                     if (audioCtx.state === 'suspended') await audioCtx.resume();
                     const node = audioCtx.createMediaElementSource(v);

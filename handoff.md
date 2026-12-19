@@ -3,7 +3,12 @@ STATUS: DONE
 PUSH: ja
 
 # Ziel
-Meta Muse Video 2 (fal.ai) ersetzt den alten Knopf "OMNI (old)". Omni 1.1 bleibt unverändert (b66). Preis auf dem Generate-Knopf (b67). Muse-Referenzbilder max. 4096 px (b68). Wiederholung bei Meta-Ausfällen (b69). Video-Thumbnails in der History (b70). Muse-Videos komprimiert + fal-Upload (b71). Kompression schon beim Hinzufügen (b72). Video-Edits: Eingaben benennen, klare Filter-Meldung (b73). Omni-Fehlergrund, Muse-Original-Fallback (b74). Kurze Clips auf 4.3 s verlängert (b75). Kompression über mediabunny (b76). Kurze Clips: Ton mitverlängert, Spurlängen geprüft (b77).
+Meta Muse Video 2 (fal.ai) ersetzt den alten Knopf "OMNI (old)". Omni 1.1 bleibt unverändert (b66). Preis auf dem Generate-Knopf (b67). Muse-Referenzbilder max. 4096 px (b68). Wiederholung bei Meta-Ausfällen (b69). Video-Thumbnails in der History (b70). Muse-Videos komprimiert + fal-Upload (b71). Kompression schon beim Hinzufügen (b72). Video-Edits: Eingaben benennen, klare Filter-Meldung (b73). Omni-Fehlergrund, Muse-Original-Fallback (b74). Kurze Clips auf 4.3 s verlängert (b75). Kompression über mediabunny (b76). Kurze Clips: Ton mitverlängert, Spurlängen geprüft (b77). Verlängerte Clips ohne Ton (b78).
+
+# Erledigt (b78)
+- Rückmeldung: mit b77 bei kurzen Clips wieder `[value_error]`. Einzige Änderung gegenüber b76 auf diesem Weg war die neu kodierte, mit Stille aufgefüllte Tonspur → vermutlich die Ursache.
+- Verlängerte Clips (< 4.5 s) gehen jetzt ohne Ton (mediabunny und Recorder-Weg). Längere Clips unverändert wie b76 (Ton kopiert/AAC).
+- Ursache nicht gegen fal verifiziert (kein Key hier).
 
 # Erledigt (b77)
 - Rückmeldung: kurze Clips weiter `reference_videos[0] is 3.96 s`. Ursache vermutlich: Video verlängert, Tonspur blieb 3.96 s (Meta misst die kürzeste Spur).
