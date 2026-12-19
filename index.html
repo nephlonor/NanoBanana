@@ -1967,7 +1967,9 @@
                     const isFirst = uploadedImages.length === 0;
                     const push = (w, h) => {
                         const id = Date.now() + Math.random();
-                        uploadedImages.push({ id, data: url.split(',')[1], mime: file.type, url, isVideo, w: w || 0, h: h || 0 });
+                        const item = { id, data: url.split(',')[1], mime: file.type, url, isVideo, w: w || 0, h: h || 0 };
+                        uploadedImages.push(item);
+                        if (isVideo) museStartCompress(item);
                         if (isFirst && w && h) {
                             ratioSelect.value = findClosestRatio(w / h).value;
                             const va = document.getElementById('videoAspectSelect');
@@ -2015,6 +2017,11 @@
                     play.style.pointerEvents = 'none';
                     play.textContent = '▶';
                     div.appendChild(play);
+                    const badge = document.createElement('div');
+                    badge.setAttribute('data-compress', String(img.id));
+                    badge.style.cssText = 'position:absolute;left:4px;bottom:4px;font-size:9px;line-height:1.2;padding:1px 4px;border-radius:4px;background:rgba(0,0,0,0.65);color:#fff;pointer-events:none';
+                    div.appendChild(badge);
+                    museBadgeUpdate(img.id, badge);
                 }
                 const del = document.createElement('button');
                 del.className = 'delete-btn';
@@ -2024,6 +2031,8 @@
                 grid.appendChild(div);
             });
 
+            // Forget compressions of clips that were removed.
+            for (const k of museCompressCache.keys()) if (!uploadedImages.some(m => m.id === k)) museCompressCache.delete(k);
             count.textContent = `${uploadedImages.length} uploaded. Max 20.`;
             hint.classList.toggle('hidden', uploadedImages.length === 0);
             scheduleDraftSave(true);
@@ -3094,7 +3103,7 @@
         // adds a result slot on top of the output stack, and runs independently.
 
         let activeGenerations = 0;
-        const APP_BUILD = 'b71';
+        const APP_BUILD = 'b72';
         diag.session.build = APP_BUILD;
         diag.saveSession();
         function updateGlobalStatus() {
@@ -3310,7 +3319,7 @@
                 videoRes: document.getElementById('videoResSelect').value || '720p',
                 videoDuration: parseInt(document.getElementById('videoDurSelect').value, 10) || 5,
                 videoTask: document.getElementById('videoTaskSelect').value || 'edit',
-                uploads: uploadedImages.map(m => ({ data: m.data, mime: m.mime, isVideo: m.isVideo, w: m.w, h: m.h }))
+                uploads: uploadedImages.map(m => ({ id: m.id, data: m.data, mime: m.mime, isVideo: m.isVideo, w: m.w, h: m.h }))
             };
             if (currentMode === 'INPAINT' && inpaintBaseUrl) {
                 // Snapshot base, marked copy, mask and feather at press time so
@@ -4169,10 +4178,17 @@
                 rec.start(1000);
                 v.onended = () => { if (rec.state === 'recording') rec.stop(); };
                 draw();
-                const guard = setTimeout(() => { if (rec.state === 'recording') rec.stop(); }, (dur + 20) * 1000);
+                // Playback pauses while the app is in the background; resume
+                // on return. A recording cut short counts as failed (Generate
+                // then compresses again) rather than sending half a clip.
+                const onVis = () => { if (document.visibilityState === 'visible' && v.paused && !v.ended && rec.state === 'recording') v.play().catch(() => {}); };
+                document.addEventListener('visibilitychange', onVis);
+                const guard = setTimeout(() => { if (rec.state === 'recording') rec.stop(); }, (dur * 3 + 60) * 1000);
                 await stopped;
                 clearTimeout(guard);
+                document.removeEventListener('visibilitychange', onVis);
                 v.pause();
+                if (!v.ended && v.currentTime < dur - 0.75) throw new Error(`compression interrupted at ${v.currentTime.toFixed(1)}/${dur.toFixed(1)} s`);
                 const out = new Blob(chunks, { type: recMime.split(';')[0] });
                 diag.log('muse-video', { from: `${w0}x${h0}`, to: `${w}x${h}`, s: +dur.toFixed(1), mbIn: +(blob.size / 1048576).toFixed(1), mbOut: +(out.size / 1048576).toFixed(1), audio: withAudio });
                 if (out.size < 20000 || out.size >= blob.size) return null;
@@ -4203,6 +4219,48 @@
             return data.file_url;
         }
 
+        // Clips are compressed as soon as they are added (one at a time, in
+        // the background), so Generate finds them ready. Generate waits for
+        // a compression still running, and redoes one that failed.
+        var museCompressCache = new Map();   // upload id -> entry (var: renderPreviews may run first)
+        var museCompressChain = Promise.resolve();
+        function museStartCompress(item) {
+            if (!item || !item.isVideo || museCompressCache.has(item.id)) return;
+            const entry = { state: 'queued', progress: 0, result: null };
+            museCompressCache.set(item.id, entry);
+            museBadgeUpdate(item.id);
+            entry.promise = museCompressChain = museCompressChain.then(async () => {
+                if (!uploadedImages.some(m => m.id === item.id)) { entry.state = 'removed'; return null; }
+                entry.state = 'running';
+                museBadgeUpdate(item.id);
+                try {
+                    entry.result = await museCompressVideo(item, (f) => { entry.progress = f; museBadgeUpdate(item.id); });
+                    entry.state = entry.result ? 'done' : 'skip';
+                } catch (e) {
+                    entry.state = 'fail';
+                    console.warn('background video compression failed:', e);
+                    diag.log('muse-video', { error: String(e && e.message || e).slice(0, 120), bg: true });
+                }
+                museBadgeUpdate(item.id);
+                return entry.result;
+            });
+        }
+        function museBadgeUpdate(id, el) {
+            el = el || document.querySelector(`[data-compress="${id}"]`);
+            if (!el) return;
+            const e = museCompressCache.get(id);
+            let t = '';
+            if (e) {
+                if (e.state === 'queued') t = '⏳ compress';
+                else if (e.state === 'running') t = `compressing ${Math.round(e.progress * 100)}%`;
+                else if (e.state === 'done' && e.result) t = `✓ ${e.result.h > e.result.w ? e.result.w : e.result.h}p · ${(e.result.blob.size / 1048576).toFixed(1)} MB`;
+                else if (e.state === 'skip') t = '✓ ready';
+                else if (e.state === 'fail') t = '⚠ not compressed';
+            }
+            el.textContent = t;
+            el.style.display = t ? '' : 'none';
+        }
+
         // Compress the clips, then upload every reference. Each upload
         // returns with `remote` set; one that fails keeps its inline data
         // (fine for images, and the size check below catches big ones).
@@ -4216,6 +4274,14 @@
                 const tag = vids > 1 ? ` ${vi}/${vids}` : '';
                 slot.setStatus(`Compressing video${tag}… keep the app open`);
                 let c = null;
+                const pre = m.id != null ? museCompressCache.get(m.id) : null;
+                if (pre && pre.state !== 'fail' && pre.state !== 'removed') {
+                    const tick = setInterval(() => slot.setStatus(pre.state === 'running'
+                        ? `Compressing video${tag}… ${Math.round(pre.progress * 100)}% — keep the app open`
+                        : `Waiting for video compression${tag}…`), 500);
+                    try { c = await pre.promise; } finally { clearInterval(tick); }
+                    if (pre.state !== 'fail') { out.push(c ? { ...m, blob: c.blob, mime: c.mime, w: c.w, h: c.h } : m); continue; }
+                }
                 try {
                     c = await museCompressVideo(m, (f) => slot.setStatus(`Compressing video${tag}… ${Math.round(f * 100)}% — keep the app open`));
                 } catch (e) {
@@ -4697,6 +4763,7 @@
                 }));
                 if (restored.length) {
                     uploadedImages = restored.concat(uploadedImages).slice(0, 20);
+                    restored.forEach(museStartCompress);
                     renderPreviews();
                 }
                 if (restored.length !== all.length) addedMeanwhile = true;
