@@ -3104,7 +3104,7 @@
         // adds a result slot on top of the output stack, and runs independently.
 
         let activeGenerations = 0;
-        const APP_BUILD = 'b76';
+        const APP_BUILD = 'b77';
         diag.session.build = APP_BUILD;
         diag.saveSession();
         function updateGlobalStatus() {
@@ -4108,7 +4108,7 @@
         // Muse refuses clips under 4.0 s (a "4 s" phone clip is often
         // 3.97 s). Shorter ones are padded by holding the last frame, to a
         // little over 4 s so container rounding can't land below it.
-        const MUSE2_VIDEO_MIN_S = 4.3;
+        const MUSE2_VIDEO_MIN_S = 4.5;
         const FAL_STORAGE_INIT = 'https://rest.fal.ai/storage/upload/initiate?storage_type=fal-cdn-v3';
 
         function museRecorderMime() {
@@ -4170,6 +4170,16 @@
         // Returns { blob, mime, w, h, dur } or null when the original can go
         // as it is (plain MP4, small enough, long enough).
         async function museConvertMediabunny(blob, m, onProgress) {
+            const r = await museConvertMediabunnyOnce(blob, m, onProgress, false);
+            if (!r || r.minDur >= 4.05) return r;
+            // Meta counts the shortest track: if the sound came out too short
+            // (couldn't be padded), send the padded picture without sound.
+            diag.log('muse-video', { shortTrack: +r.minDur.toFixed(2), retry: 'no-audio' });
+            const r2 = await museConvertMediabunnyOnce(blob, m, onProgress, true);
+            if (r2 && r2.minDur < 4.0) throw new Error(`padded clip still ${r2.minDur.toFixed(2)} s`);
+            return r2;
+        }
+        async function museConvertMediabunnyOnce(blob, m, onProgress, dropAudio) {
             if (typeof VideoEncoder === 'undefined' || typeof VideoDecoder === 'undefined') throw new Error('no WebCodecs');
             const MB = await loadMediabunny();
             const input = new MB.Input({ source: new MB.BlobSource(blob), formats: MB.ALL_FORMATS });
@@ -4209,7 +4219,28 @@
                 };
             }
             const output = new MB.Output({ format: new MB.Mp4OutputFormat({ fastStart: 'in-memory' }), target: new MB.BufferTarget() });
-            const opts = { input, output, video, audio: { codec: 'aac', bitrate: 128000 }, showWarnings: false };
+            const audio = dropAudio ? { discard: true } : { codec: 'aac', bitrate: 128000 };
+            const at = dropAudio ? null : await input.getPrimaryAudioTrack();
+            if (at && target > end + 0.01) {
+                // Pad the sound with silence to the same length as the picture
+                // (copying it would leave it at the original length).
+                const audioEnd = Math.min(await at.computeDuration(), end);
+                let audioPadded = false;
+                audio.forceTranscode = true;
+                audio.process = (sample) => {
+                    if (audioPadded || sample.timestamp + sample.duration < audioEnd - 0.03) return sample;
+                    audioPadded = true;
+                    const from = sample.timestamp + sample.duration;
+                    const n = Math.round((target - from) * sample.sampleRate);
+                    if (n <= 0) return sample;
+                    const silence = new MB.AudioSample({
+                        data: new Float32Array(n * sample.numberOfChannels), format: 'f32',
+                        numberOfChannels: sample.numberOfChannels, sampleRate: sample.sampleRate, timestamp: from
+                    });
+                    return [sample, silence];
+                };
+            }
+            const opts = { input, output, video, audio, showWarnings: false };
             if (srcDur > MUSE2_VIDEO_MAX_S + 0.01) opts.trim = { start: 0, end: MUSE2_VIDEO_MAX_S };
             const conv = await MB.Conversion.init(opts);
             if (!conv.isValid || !conv.utilizedTracks.some(t => t.type === 'video')) {
@@ -4219,8 +4250,15 @@
             if (onProgress) conv.onProgress = (p) => onProgress(Math.min(1, p));
             await conv.execute();
             const out = new Blob([output.target.buffer], { type: 'video/mp4' });
-            diag.log('muse-video', { via: 'mediabunny', from: `${dw}x${dh}`, to: `${w}x${h}`, s: +srcDur.toFixed(2), padTo: target > end + 0.01 ? target : null, mbIn: +(blob.size / 1048576).toFixed(1), mbOut: +(out.size / 1048576).toFixed(1), audioDropped: noAudio });
-            return { blob: out, mime: 'video/mp4', w, h, dur: target };
+            // Measure what was written: every track's own length.
+            let minDur = target;
+            try {
+                const chk = new MB.Input({ source: new MB.BlobSource(out), formats: MB.ALL_FORMATS });
+                const durs = await Promise.all((await chk.getTracks()).map(t => t.computeDuration()));
+                if (durs.length) minDur = Math.min(...durs);
+            } catch (_) {}
+            diag.log('muse-video', { via: 'mediabunny', minDur: +minDur.toFixed(2), noSound: dropAudio || undefined, from: `${dw}x${dh}`, to: `${w}x${h}`, s: +srcDur.toFixed(2), padTo: target > end + 0.01 ? target : null, mbIn: +(blob.size / 1048576).toFixed(1), mbOut: +(out.size / 1048576).toFixed(1), audioDropped: noAudio });
+            return { blob: out, mime: 'video/mp4', w, h, dur: target, minDur };
         }
 
         async function museCompressVideoRecorder(m, onProgress) {
