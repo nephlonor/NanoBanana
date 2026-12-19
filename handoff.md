@@ -3,7 +3,18 @@ STATUS: DONE
 PUSH: ja
 
 # Ziel
-Meta Muse Video 2 (fal.ai) ersetzt den alten Knopf "OMNI (old)". Omni 1.1 bleibt unverändert (b66). Preis auf dem Generate-Knopf (b67). Muse-Referenzbilder max. 4096 px (b68). Wiederholung bei Meta-Ausfällen (b69). Video-Thumbnails in der History (b70). Muse-Videos komprimiert + fal-Upload (b71). Kompression schon beim Hinzufügen (b72).
+Meta Muse Video 2 (fal.ai) ersetzt den alten Knopf "OMNI (old)". Omni 1.1 bleibt unverändert (b66). Preis auf dem Generate-Knopf (b67). Muse-Referenzbilder max. 4096 px (b68). Wiederholung bei Meta-Ausfällen (b69). Video-Thumbnails in der History (b70). Muse-Videos komprimiert + fal-Upload (b71). Kompression schon beim Hinzufügen (b72). Video-Edits: Eingaben benennen, klare Filter-Meldung (b73). Omni-Fehlergrund, Muse-Original-Fallback (b74).
+
+# Erledigt (b74)
+- Omni: `omniFailureReason` las den user_input-Schritt (den eigenen Prompt) als "Grund". Jetzt nur Modell-Ausgabe; Rohantwort (gekürzt) in Diag `omni-failed`. Video-Ref-Hinweis: jede Person im Clip, auch nur eine Hand, kann blockieren.
+- Muse: Fehlermeldung zeigt fal-Typ `[type]` und ctx; Diag `muse-failed` mit detail. Lehnt Meta mit komprimiertem Clip ab (4xx, "could not be processed …"), einmal mit Originaldatei (fal-Upload) neu.
+
+# Erledigt (b73)
+- Rückmeldung: Video-Edits ("add this 90's tv show robot to this video") werden alle abgelehnt; genauer Fehlertext nicht bekannt.
+- Muse-Schema (alle Endpunkte) hat keinen Safety-/Moderations-Parameter; der Filter läuft bei Meta und ist per API nicht abschaltbar. Die App sendet nichts dazu.
+- Prompt ohne @-Bezug bekommt vorn die Zuordnung ("@Video1 is the video to edit; @Image1 is the reference image …"), wie es das Schema verlangt.
+- Clip-Prüfung vorab: jeder Clip ≥ 4 s, Edit-Summe ≤ 30 s (Dauer aus den Metadaten beim Hinzufügen, nach Kompression max. 30 s).
+- `content_policy_violation` → Meldung mit Kategorien, Hinweis auf benannte Figuren/Serien/Marken/Personen; Diag `muse-blocked`.
 
 # Erledigt (b72)
 - b71-Deploy war an einer GitHub-Störung gescheitert ("Fetching artifact metadata failed"); Re-run scheitert dann an doppeltem Artefakt → neuen Lauf per `workflow_dispatch` starten.
@@ -44,4 +55,5 @@ Meta Muse Video 2 (fal.ai) ersetzt den alten Knopf "OMNI (old)". Omni 1.1 bleibt
 # Offen
 - Nicht gegen echtes fal getestet (kein Key in der Session). Bei Fehlern: Meldung im Slot zeigt fal `detail`.
 - Kompression auf dem iPhone und fal-Upload live ungetestet (CORS der `upload_url` nicht prüfbar ohne Key). Bei Problemen Diag `muse-video`/`muse-upload` ansehen.
+- Muse-Ablehnung "The request could not be processed. Check the prompt and inputs." bei Edit mit Video+Bild: Ursache unbekannt; nach b74 Typ in Meldung/Diag ansehen.
 - Ob 10 s+ mit Wiederholung durchkommt, live ungeprüft. Falls lange Clips dauerhaft scheitern: Problem bei Meta/fal, nicht in der App (Diag `muse-retry` zeigt Typ).
