@@ -3,7 +3,14 @@ STATUS: DONE
 PUSH: ja
 
 # Ziel
-Meta Muse Video 2 (fal.ai) ersetzt den alten Knopf "OMNI (old)". Omni 1.1 bleibt unverändert (b66). Preis auf dem Generate-Knopf (b67). Muse-Referenzbilder max. 4096 px (b68). Wiederholung bei Meta-Ausfällen (b69). Video-Thumbnails in der History (b70). Muse-Videos komprimiert + fal-Upload (b71). Kompression schon beim Hinzufügen (b72). Video-Edits: Eingaben benennen, klare Filter-Meldung (b73). Omni-Fehlergrund, Muse-Original-Fallback (b74). Kurze Clips auf 4.3 s verlängert (b75).
+Meta Muse Video 2 (fal.ai) ersetzt den alten Knopf "OMNI (old)". Omni 1.1 bleibt unverändert (b66). Preis auf dem Generate-Knopf (b67). Muse-Referenzbilder max. 4096 px (b68). Wiederholung bei Meta-Ausfällen (b69). Video-Thumbnails in der History (b70). Muse-Videos komprimiert + fal-Upload (b71). Kompression schon beim Hinzufügen (b72). Video-Edits: Eingaben benennen, klare Filter-Meldung (b73). Omni-Fehlergrund, Muse-Original-Fallback (b74). Kurze Clips auf 4.3 s verlängert (b75). Kompression über mediabunny (b76).
+
+# Erledigt (b76)
+- Rückmeldung: 9-s-Clip, komprimiert 4.5 MB → Meta `[value_error]`; Original-Fallback dann zu gross inline. Befund: MediaRecorder schreibt fragmentierte MP4 (`moof`, teils mvhd-Dauer 0, variable fps) – vermutlich die Ursache von `value_error`.
+- `vendor/mediabunny.min.mjs` (1.66.8, MPL-2.0, Lizenz in `vendor/mediabunny.LICENSE`), per `import()` nur bei Muse-Videos geladen.
+- `museConvertMediabunny`: WebCodecs H.264, konstant 24 fps, ≤ 1280 px, 2.5 Mbit/s, Rotation eingerechnet, normale MP4 (`fastStart: 'in-memory'`), Ton AAC (kopiert wenn Quelle AAC), > 30 s gekürzt, < 4.3 s mit letztem Bild verlängert (`video.process`). Schneller als Echtzeit.
+- Ersatz ohne WebCodecs: bisheriger MediaRecorder-Weg (`museCompressVideoRecorder`), Ausgabe danach mit mediabunny in normale MP4 umgepackt.
+- Auf Wunsch ohne Test gemergt. Im abgebrochenen Playwright-Lauf lief noch der Recorder-Weg (vermutlich lieferte der Test-Server `.mjs` ohne JS-MIME-Typ); ungeprüft.
 
 # Erledigt (b75)
 - Rückmeldung: `video_duration_too_short` (3.966667 s, min 4.0). Clips unter 4.3 s (`MUSE2_VIDEO_MIN_S`) werden immer neu kodiert und mit dem letzten Bild (24 fps, Ton still) auf 4.3 s verlängert. Kachel zeigt die Länge ("✓ 720p · 4.3 s · …"). Original-Fallback entfällt für verlängerte Clips. Ohne MP4-Recorder: klare Meldung bei < 4.0 s.
@@ -57,6 +64,7 @@ Meta Muse Video 2 (fal.ai) ersetzt den alten Knopf "OMNI (old)". Omni 1.1 bleibt
 - Playwright (gemockt): Endpunkt, Key-Header, Felder je Aufgabe, Abspielen, Wiederherstellung, Omni-Verhältnisse.
 
 # Offen
+- b76 ungetestet: mediabunny-Weg auf iPhone/Chrome prüfen (Diag `muse-video` → `via: 'mediabunny'`; Fehler unter `mediabunny`).
 - Nicht gegen echtes fal getestet (kein Key in der Session). Bei Fehlern: Meldung im Slot zeigt fal `detail`.
 - Kompression auf dem iPhone und fal-Upload live ungetestet (CORS der `upload_url` nicht prüfbar ohne Key). Bei Problemen Diag `muse-video`/`muse-upload` ansehen.
 - Muse-Ablehnung "The request could not be processed. Check the prompt and inputs." bei Edit mit Video+Bild: Ursache unbekannt; nach b74 Typ in Meldung/Diag ansehen.

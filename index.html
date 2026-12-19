@@ -3104,7 +3104,7 @@
         // adds a result slot on top of the output stack, and runs independently.
 
         let activeGenerations = 0;
-        const APP_BUILD = 'b75';
+        const APP_BUILD = 'b76';
         diag.session.build = APP_BUILD;
         diag.saveSession();
         function updateGlobalStatus() {
@@ -4129,7 +4129,101 @@
 
         // Re-encode one clip. Resolves { blob, mime, w, h } or null when it
         // isn't worth it (already small) or the browser can't record MP4.
+        // Meta rejects what MediaRecorder writes (fragmented MP4, variable
+        // frame rate, sometimes duration 0 in the header): "[value_error]".
+        // So clips go through mediabunny (vendor/, MPL-2.0, loaded only
+        // here): WebCodecs H.264 at a constant 24 fps into a plain MP4,
+        // rotation baked in, AAC sound copied, faster than real time.
+        let _mediabunny = null;
+        function loadMediabunny() {
+            if (!_mediabunny) _mediabunny = import('./vendor/mediabunny.min.mjs').catch((e) => { _mediabunny = null; throw e; });
+            return _mediabunny;
+        }
+
         async function museCompressVideo(m, onProgress) {
+            const blob = await b64Blob(m.data, m.mime || 'video/mp4');
+            try {
+                return await museConvertMediabunny(blob, m, onProgress);
+            } catch (e) {
+                console.warn('mediabunny conversion failed, using MediaRecorder:', e);
+                diag.log('muse-video', { mediabunny: String(e && e.message || e).slice(0, 160) });
+            }
+            const rec = await museCompressVideoRecorder(m, onProgress);
+            if (!rec) return null;
+            // Make the recording a plain MP4 (no re-encode) when possible.
+            try {
+                const MB = await loadMediabunny();
+                const input = new MB.Input({ source: new MB.BlobSource(rec.blob), formats: MB.ALL_FORMATS });
+                const output = new MB.Output({ format: new MB.Mp4OutputFormat({ fastStart: 'in-memory' }), target: new MB.BufferTarget() });
+                const conv = await MB.Conversion.init({ input, output, showWarnings: false });
+                if (!conv.isValid) throw new Error('remux not possible');
+                await conv.execute();
+                const out = new Blob([output.target.buffer], { type: 'video/mp4' });
+                diag.log('muse-video', { remux: true, mb: +(out.size / 1048576).toFixed(1) });
+                return { ...rec, blob: out, mime: 'video/mp4' };
+            } catch (e) {
+                diag.log('muse-video', { remux: String(e && e.message || e).slice(0, 120) });
+                return rec;
+            }
+        }
+
+        // Returns { blob, mime, w, h, dur } or null when the original can go
+        // as it is (plain MP4, small enough, long enough).
+        async function museConvertMediabunny(blob, m, onProgress) {
+            if (typeof VideoEncoder === 'undefined' || typeof VideoDecoder === 'undefined') throw new Error('no WebCodecs');
+            const MB = await loadMediabunny();
+            const input = new MB.Input({ source: new MB.BlobSource(blob), formats: MB.ALL_FORMATS });
+            const vt = await input.getPrimaryVideoTrack();
+            if (!vt) throw new Error('no video track');
+            const srcDur = await input.computeDuration();
+            const end = Math.min(srcDur, MUSE2_VIDEO_MAX_S);
+            const target = Math.max(end, MUSE2_VIDEO_MIN_S);
+            const dw = vt.displayWidth, dh = vt.displayHeight;
+            const bps = srcDur > 0 ? blob.size * 8 / srcDur : Infinity;
+            const isMp4 = /mp4|quicktime|mov/i.test(m.mime || '');
+            const rotated = !!(vt.rotation);
+            if (isMp4 && !rotated && target <= end && srcDur <= MUSE2_VIDEO_MAX_S + 0.5 && Math.max(dw, dh) <= MUSE2_VIDEO_MAX_EDGE && bps <= MUSE2_VIDEO_BPS * 1.6) {
+                diag.log('muse-video', { skip: 'small', size: `${dw}x${dh}`, s: +srcDur.toFixed(2) });
+                return null;
+            }
+            const k = Math.min(1, MUSE2_VIDEO_MAX_EDGE / Math.max(dw, dh));
+            const w = Math.max(2, Math.round(dw * k / 2) * 2), h = Math.max(2, Math.round(dh * k / 2) * 2);
+            const fd = 1 / 24;
+            const video = { width: w, height: h, fit: 'fill', frameRate: 24, codec: 'avc', bitrate: MUSE2_VIDEO_BPS, allowTransformationMetadata: false, forceTranscode: true };
+            if (target > end + 0.01) {
+                // Hold the last frame: from the frame before the end on,
+                // repeat it every 1/24 s up to the target length.
+                let padded = false;
+                video.process = (sample) => {
+                    if (padded) return null;
+                    if (sample.timestamp < end - 1.5 * fd) return sample;
+                    padded = true;
+                    const out = [sample];
+                    for (let t = sample.timestamp + fd; t < target - 1e-6; t += fd) {
+                        const c = sample.clone();
+                        c.setTimestamp(t);
+                        c.setDuration(fd);
+                        out.push(c);
+                    }
+                    return out;
+                };
+            }
+            const output = new MB.Output({ format: new MB.Mp4OutputFormat({ fastStart: 'in-memory' }), target: new MB.BufferTarget() });
+            const opts = { input, output, video, audio: { codec: 'aac', bitrate: 128000 }, showWarnings: false };
+            if (srcDur > MUSE2_VIDEO_MAX_S + 0.01) opts.trim = { start: 0, end: MUSE2_VIDEO_MAX_S };
+            const conv = await MB.Conversion.init(opts);
+            if (!conv.isValid || !conv.utilizedTracks.some(t => t.type === 'video')) {
+                throw new Error('not convertible: ' + (conv.discardedTracks || []).map(d => `${d.track.type}:${d.reason}`).join(', '));
+            }
+            const noAudio = (conv.discardedTracks || []).filter(d => d.track.type === 'audio').map(d => d.reason).join(',') || null;
+            if (onProgress) conv.onProgress = (p) => onProgress(Math.min(1, p));
+            await conv.execute();
+            const out = new Blob([output.target.buffer], { type: 'video/mp4' });
+            diag.log('muse-video', { via: 'mediabunny', from: `${dw}x${dh}`, to: `${w}x${h}`, s: +srcDur.toFixed(2), padTo: target > end + 0.01 ? target : null, mbIn: +(blob.size / 1048576).toFixed(1), mbOut: +(out.size / 1048576).toFixed(1), audioDropped: noAudio });
+            return { blob: out, mime: 'video/mp4', w, h, dur: target };
+        }
+
+        async function museCompressVideoRecorder(m, onProgress) {
             const recMime = museRecorderMime();
             const blob = await b64Blob(m.data, m.mime || 'video/mp4');
             if (!recMime) { diag.log('muse-video', { skip: 'no-mp4-recorder', mb: +(blob.size / 1048576).toFixed(1) }); return null; }
