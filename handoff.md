@@ -3,7 +3,11 @@ STATUS: DONE
 PUSH: ja
 
 # Ziel
-Meta Muse Video 2 (fal.ai) ersetzt den alten Knopf "OMNI (old)". Omni 1.1 bleibt unverändert (b66). Preis auf dem Generate-Knopf (b67). Muse-Referenzbilder max. 4096 px (b68). Wiederholung bei Meta-Ausfällen (b69). Video-Thumbnails in der History (b70). Muse-Videos komprimiert + fal-Upload (b71). Kompression schon beim Hinzufügen (b72). Video-Edits: Eingaben benennen, klare Filter-Meldung (b73). Omni-Fehlergrund, Muse-Original-Fallback (b74).
+Meta Muse Video 2 (fal.ai) ersetzt den alten Knopf "OMNI (old)". Omni 1.1 bleibt unverändert (b66). Preis auf dem Generate-Knopf (b67). Muse-Referenzbilder max. 4096 px (b68). Wiederholung bei Meta-Ausfällen (b69). Video-Thumbnails in der History (b70). Muse-Videos komprimiert + fal-Upload (b71). Kompression schon beim Hinzufügen (b72). Video-Edits: Eingaben benennen, klare Filter-Meldung (b73). Omni-Fehlergrund, Muse-Original-Fallback (b74). Kurze Clips auf 4.3 s verlängert (b75).
+
+# Erledigt (b75)
+- Rückmeldung: `video_duration_too_short` (3.966667 s, min 4.0). Clips unter 4.3 s (`MUSE2_VIDEO_MIN_S`) werden immer neu kodiert und mit dem letzten Bild (24 fps, Ton still) auf 4.3 s verlängert. Kachel zeigt die Länge ("✓ 720p · 4.3 s · …"). Original-Fallback entfällt für verlängerte Clips. Ohne MP4-Recorder: klare Meldung bei < 4.0 s.
+- Test: 3.97-s-Clip → 4.29 s H.264, Bilder ab Ende identisch.
 
 # Erledigt (b74)
 - Omni: `omniFailureReason` las den user_input-Schritt (den eigenen Prompt) als "Grund". Jetzt nur Modell-Ausgabe; Rohantwort (gekürzt) in Diag `omni-failed`. Video-Ref-Hinweis: jede Person im Clip, auch nur eine Hand, kann blockieren.

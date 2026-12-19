@@ -3104,7 +3104,7 @@
         // adds a result slot on top of the output stack, and runs independently.
 
         let activeGenerations = 0;
-        const APP_BUILD = 'b74';
+        const APP_BUILD = 'b75';
         diag.session.build = APP_BUILD;
         diag.saveSession();
         function updateGlobalStatus() {
@@ -4105,6 +4105,10 @@
         const MUSE2_VIDEO_MAX_EDGE = 1280;
         const MUSE2_VIDEO_BPS = 2500000;
         const MUSE2_VIDEO_MAX_S = 30;
+        // Muse refuses clips under 4.0 s (a "4 s" phone clip is often
+        // 3.97 s). Shorter ones are padded by holding the last frame, to a
+        // little over 4 s so container rounding can't land below it.
+        const MUSE2_VIDEO_MIN_S = 4.3;
         const FAL_STORAGE_INIT = 'https://rest.fal.ai/storage/upload/initiate?storage_type=fal-cdn-v3';
 
         function museRecorderMime() {
@@ -4144,7 +4148,9 @@
                 const dur = Math.min(Number.isFinite(v.duration) ? v.duration : MUSE2_VIDEO_MAX_S, MUSE2_VIDEO_MAX_S);
                 const bps = dur > 0 ? blob.size * 8 / dur : Infinity;
                 const isMp4 = /mp4|quicktime|mov/i.test(m.mime || '');
-                if (isMp4 && Math.max(w0, h0) <= MUSE2_VIDEO_MAX_EDGE && bps <= MUSE2_VIDEO_BPS * 1.6 && (v.duration || 0) <= MUSE2_VIDEO_MAX_S + 0.5) {
+                const target = Math.max(dur, MUSE2_VIDEO_MIN_S);
+                const pad = target - dur;
+                if (isMp4 && pad <= 0 && Math.max(w0, h0) <= MUSE2_VIDEO_MAX_EDGE && bps <= MUSE2_VIDEO_BPS * 1.6 && (v.duration || 0) <= MUSE2_VIDEO_MAX_S + 0.5) {
                     diag.log('muse-video', { skip: 'small', size: `${w0}x${h0}`, mb: +(blob.size / 1048576).toFixed(1) });
                     return null;
                 }
@@ -4172,10 +4178,25 @@
                 const chunks = [];
                 rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
                 const stopped = new Promise((res) => { rec.onstop = res; });
+                let recStart = 0, holding = false;
+                // After the clip: keep repainting its last frame (24 fps)
+                // until the recording reaches the target length.
+                const hold = () => {
+                    if (rec.state !== 'recording') return;
+                    cx.drawImage(v, 0, 0, w, h);
+                    const t = (performance.now() - recStart) / 1000;
+                    if (onProgress) onProgress(Math.min(1, t / target));
+                    if (t >= target) { rec.stop(); return; }
+                    setTimeout(hold, 1000 / 24);
+                };
+                const finish = () => {
+                    if (holding || rec.state !== 'recording') return;
+                    if (pad > 0) { holding = true; hold(); } else rec.stop();
+                };
                 const draw = () => {
                     cx.drawImage(v, 0, 0, w, h);
-                    if (onProgress) onProgress(Math.min(1, v.currentTime / (dur || 1)));
-                    if (v.currentTime >= dur || v.ended) { if (rec.state === 'recording') rec.stop(); return; }
+                    if (onProgress) onProgress(Math.min(1, v.currentTime / (target || 1)));
+                    if (v.currentTime >= dur || v.ended) { finish(); return; }
                     raf = v.requestVideoFrameCallback ? v.requestVideoFrameCallback(draw) : requestAnimationFrame(draw);
                 };
                 v.muted = false;
@@ -4188,23 +4209,25 @@
                     await v.play();
                 }
                 rec.start(1000);
-                v.onended = () => { if (rec.state === 'recording') rec.stop(); };
+                recStart = performance.now();
+                v.onended = () => finish();
                 draw();
                 // Playback pauses while the app is in the background; resume
                 // on return. A recording cut short counts as failed (Generate
                 // then compresses again) rather than sending half a clip.
                 const onVis = () => { if (document.visibilityState === 'visible' && v.paused && !v.ended && rec.state === 'recording') v.play().catch(() => {}); };
                 document.addEventListener('visibilitychange', onVis);
-                const guard = setTimeout(() => { if (rec.state === 'recording') rec.stop(); }, (dur * 3 + 60) * 1000);
+                const guard = setTimeout(() => { if (rec.state === 'recording') rec.stop(); }, (target * 3 + 60) * 1000);
                 await stopped;
                 clearTimeout(guard);
                 document.removeEventListener('visibilitychange', onVis);
                 v.pause();
                 if (!v.ended && v.currentTime < dur - 0.75) throw new Error(`compression interrupted at ${v.currentTime.toFixed(1)}/${dur.toFixed(1)} s`);
                 const out = new Blob(chunks, { type: recMime.split(';')[0] });
-                diag.log('muse-video', { from: `${w0}x${h0}`, to: `${w}x${h}`, s: +dur.toFixed(1), mbIn: +(blob.size / 1048576).toFixed(1), mbOut: +(out.size / 1048576).toFixed(1), audio: withAudio });
-                if (out.size < 20000 || out.size >= blob.size) return null;
-                return { blob: out, mime: out.type, w, h, dur };
+                diag.log('muse-video', { from: `${w0}x${h0}`, to: `${w}x${h}`, s: +dur.toFixed(2), padTo: pad > 0 ? target : null, mbIn: +(blob.size / 1048576).toFixed(1), mbOut: +(out.size / 1048576).toFixed(1), audio: withAudio });
+                // A padded clip is needed even if it isn't smaller.
+                if (out.size < 20000 || (pad <= 0 && out.size >= blob.size)) return null;
+                return { blob: out, mime: out.type, w, h, dur: target };
             } finally {
                 if (raf && v.cancelVideoFrameCallback) { try { v.cancelVideoFrameCallback(raf); } catch (_) {} }
                 try { if (ctxNode) ctxNode.disconnect(); } catch (_) {}
@@ -4265,7 +4288,7 @@
             if (e) {
                 if (e.state === 'queued') t = '⏳ compress';
                 else if (e.state === 'running') t = `compressing ${Math.round(e.progress * 100)}%`;
-                else if (e.state === 'done' && e.result) t = `✓ ${e.result.h > e.result.w ? e.result.w : e.result.h}p · ${(e.result.blob.size / 1048576).toFixed(1)} MB`;
+                else if (e.state === 'done' && e.result) t = `✓ ${e.result.h > e.result.w ? e.result.w : e.result.h}p · ${e.result.dur ? e.result.dur.toFixed(1) + ' s · ' : ''}${(e.result.blob.size / 1048576).toFixed(1)} MB`;
                 else if (e.state === 'skip') t = '✓ ready';
                 else if (e.state === 'fail') t = '⚠ not compressed';
             }
@@ -4334,7 +4357,7 @@
             // an edit. Say so here instead of a bare validation error.
             const vidMeta = opts.uploads.filter(m => m.isVideo);
             vidMeta.forEach((m, i) => {
-                if (m.dur && m.dur < 3.95) throw new Error(`${MUSE2_LABEL}: video ${i + 1} is ${m.dur.toFixed(1)} s — Muse needs at least 4 s per clip.`);
+                if (m.dur && m.dur < 4.0) throw new Error(`${MUSE2_LABEL}: video ${i + 1} is ${m.dur.toFixed(2)} s — Muse needs at least 4 s per clip, and this browser couldn't pad it (no MP4 recording). Use a clip of 4 s or more.`);
             });
             const totalDur = vidMeta.reduce((a, m) => a + (m.dur || 0), 0);
             if (task === 'video-to-video' && totalDur > 30.5) throw new Error(`${MUSE2_LABEL}: the clips add up to ${totalDur.toFixed(1)} s — an edit takes at most 30 s in total. Trim them first.`);
@@ -4424,7 +4447,9 @@
             try {
                 return await generateMuseOnce(prompt, opts, slot, false);
             } catch (e) {
-                if (!(e.museCompressed && isMuseInputRejection(e))) throw e;
+                // The original of a clip we had to pad is too short anyway.
+                const padded = (opts.uploads || []).some(m => m.isVideo && m.dur && m.dur < MUSE2_VIDEO_MIN_S);
+                if (!(e.museCompressed && !padded && isMuseInputRejection(e))) throw e;
                 diag.log('muse-original', { msg: String(e.message).slice(0, 160) });
                 slot.setStatus('Meta rejected the compressed clip — trying the original file…');
                 try {
