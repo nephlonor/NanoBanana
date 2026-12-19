@@ -3,7 +3,13 @@ STATUS: DONE
 PUSH: ja
 
 # Ziel
-Meta Muse Video 2 (fal.ai) ersetzt den alten Knopf "OMNI (old)". Omni 1.1 bleibt unverändert (b66). Preis auf dem Generate-Knopf (b67). Muse-Referenzbilder max. 4096 px (b68). Wiederholung bei Meta-Ausfällen (b69). Video-Thumbnails in der History (b70). Muse-Videos komprimiert + fal-Upload (b71). Kompression schon beim Hinzufügen (b72). Video-Edits: Eingaben benennen, klare Filter-Meldung (b73). Omni-Fehlergrund, Muse-Original-Fallback (b74). Kurze Clips auf 4.3 s verlängert (b75). Kompression über mediabunny (b76).
+Meta Muse Video 2 (fal.ai) ersetzt den alten Knopf "OMNI (old)". Omni 1.1 bleibt unverändert (b66). Preis auf dem Generate-Knopf (b67). Muse-Referenzbilder max. 4096 px (b68). Wiederholung bei Meta-Ausfällen (b69). Video-Thumbnails in der History (b70). Muse-Videos komprimiert + fal-Upload (b71). Kompression schon beim Hinzufügen (b72). Video-Edits: Eingaben benennen, klare Filter-Meldung (b73). Omni-Fehlergrund, Muse-Original-Fallback (b74). Kurze Clips auf 4.3 s verlängert (b75). Kompression über mediabunny (b76). Kurze Clips: Ton mitverlängert, Spurlängen geprüft (b77).
+
+# Erledigt (b77)
+- Rückmeldung: kurze Clips weiter `reference_videos[0] is 3.96 s`. Ursache vermutlich: Video verlängert, Tonspur blieb 3.96 s (Meta misst die kürzeste Spur).
+- Ziel jetzt 4.5 s (`MUSE2_VIDEO_MIN_S`). Beim Verlängern wird der Ton neu kodiert und mit Stille aufgefüllt (`audio.process`).
+- Nach der Konvertierung werden alle Spurlängen gemessen (`minDur` in diag `muse-video`); < 4.05 s → zweiter Durchgang ohne Ton, < 4.0 s → Fehler.
+- Test (headless Chromium, https): 3.97 s → 4.50 s H.264, 24 fps. Ton dort weggelassen (kein AAC-Encoder in Chromium headless); auf echtem Gerät mit AAC nicht getestet.
 
 # Erledigt (b76)
 - Rückmeldung: 9-s-Clip, komprimiert 4.5 MB → Meta `[value_error]`; Original-Fallback dann zu gross inline. Befund: MediaRecorder schreibt fragmentierte MP4 (`moof`, teils mvhd-Dauer 0, variable fps) – vermutlich die Ursache von `value_error`.
